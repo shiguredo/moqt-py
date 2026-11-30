@@ -20,8 +20,9 @@ use shiguredo_moqt::object_properties::{
 use shiguredo_moqt::track_properties::{
     MANDATORY_TRACK_PROPERTY_MAX, MANDATORY_TRACK_PROPERTY_MIN, PROP_DEFAULT_PUBLISHER_GROUP_ORDER,
     PROP_DEFAULT_PUBLISHER_PRIORITY, PROP_DYNAMIC_GROUPS, PROP_IMMUTABLE_PROPERTIES,
-    PROP_MAX_CACHE_DURATION, PROP_OBJECT_DELIVERY_TIMEOUT, PROP_SUBGROUP_DELIVERY_TIMEOUT,
-    TrackProperties as MoqtTrackProperties, TrackProperty, TrackPropertyValue,
+    PROP_MAX_CACHE_DURATION, PROP_MSF_COMPRESSION, PROP_OBJECT_DELIVERY_TIMEOUT,
+    PROP_SUBGROUP_DELIVERY_TIMEOUT, TrackProperties as MoqtTrackProperties, TrackProperty,
+    TrackPropertyValue,
 };
 
 use crate::errors::codec_error;
@@ -251,7 +252,7 @@ impl ObjectProperties {
     /// 未知の型番号も含めてすべて返す。
     fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
         let dict = PyDict::new(py);
-        for property in self.inner.iter() {
+        for property in self.inner.as_slice() {
             match &property.value {
                 ObjectPropertyValue::VarInt(value) => {
                     dict.set_item(property.prop_type, *value)?;
@@ -270,7 +271,7 @@ impl ObjectProperties {
     /// `list(properties)` も同じ列を返す。
     fn items<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let items = PyList::empty(py);
-        for property in self.inner.iter() {
+        for property in self.inner.as_slice() {
             items.append(property_pair(py, property.prop_type, &property.value)?)?;
         }
         Ok(items)
@@ -335,8 +336,18 @@ impl ObjectProperties {
             .map(|value| PyBytes::new(py, value))
     }
 
+    /// MSF_COMPRESSION (0x78): Object の payload の圧縮方式。
+    ///
+    /// 値は `moqt.msf.COMPRESSION_NONE` (0) または `moqt.msf.COMPRESSION_GZIP` (1) であり、
+    /// `moqt.msf` の decode へそのまま渡せる。値 2 以上は未サポートである
+    /// (draft-ietf-moq-msf-02 §12.1.1 / §12.1.2)。
+    #[getter]
+    fn msf_compression(&self) -> Option<u64> {
+        self.inner.msf_compression()
+    }
+
     fn __len__(&self) -> usize {
-        self.inner.len()
+        self.inner.as_slice().len()
     }
 
     /// Properties を含むオブジェクトを送信する引数へそのまま渡せるバイト列を返す。
@@ -348,7 +359,7 @@ impl ObjectProperties {
     }
 
     fn __repr__(&self) -> String {
-        format!("ObjectProperties(len={})", self.inner.len())
+        format!("ObjectProperties(len={})", self.inner.as_slice().len())
     }
 
     fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
@@ -375,7 +386,7 @@ trait ObjectPropertiesExt {
 
 impl ObjectPropertiesExt for MoqtObjectProperties {
     fn find_bytes(&self, prop_type: u64) -> Option<&[u8]> {
-        self.iter().find_map(|property| {
+        self.as_slice().iter().find_map(|property| {
             if property.prop_type != prop_type {
                 return None;
             }
@@ -389,7 +400,7 @@ impl ObjectPropertiesExt for MoqtObjectProperties {
 
 /// プロパティを型番号の昇順に並べた列を返す。
 fn sorted_object_properties(properties: &MoqtObjectProperties) -> Vec<ObjectProperty> {
-    let mut sorted: Vec<ObjectProperty> = properties.iter().cloned().collect();
+    let mut sorted: Vec<ObjectProperty> = properties.as_slice().to_vec();
     sorted.sort_by_key(|property| property.prop_type);
     sorted
 }
@@ -529,6 +540,17 @@ impl TrackProperties {
         self.inner.subgroup_delivery_timeout()
     }
 
+    /// MSF_COMPRESSION (0x78): Track の全 Object の payload の圧縮方式。
+    ///
+    /// 値は `moqt.msf.COMPRESSION_NONE` (0) または `moqt.msf.COMPRESSION_GZIP` (1) であり、
+    /// `moqt.msf` の decode へそのまま渡せる。track にこの property がある場合、Object 側の
+    /// MSF_COMPRESSION と併用してはならない
+    /// (draft-ietf-moq-msf-02 §12.1 (Compression Signaling))。
+    #[getter]
+    fn msf_compression(&self) -> Option<u64> {
+        self.inner.msf_compression()
+    }
+
     /// 未知の必須プロパティを含むか。
     ///
     /// 必須の範囲は `MANDATORY_TRACK_PROPERTY_MIN` から `MANDATORY_TRACK_PROPERTY_MAX`
@@ -595,6 +617,7 @@ pub(crate) fn register_constants(module: &Bound<'_, PyModule>) -> PyResult<()> {
         PROP_DEFAULT_PUBLISHER_GROUP_ORDER,
     )?;
     module.add("PROP_DYNAMIC_GROUPS", PROP_DYNAMIC_GROUPS)?;
+    module.add("PROP_MSF_COMPRESSION", PROP_MSF_COMPRESSION)?;
     module.add("MANDATORY_TRACK_PROPERTY_MIN", MANDATORY_TRACK_PROPERTY_MIN)?;
     module.add("MANDATORY_TRACK_PROPERTY_MAX", MANDATORY_TRACK_PROPERTY_MAX)?;
 

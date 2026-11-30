@@ -72,6 +72,44 @@ def test_catalog_round_trips_through_json() -> None:
     assert catalog.encode() == ONE_TRACK_CATALOG.encode()
 
 
+def test_catalog_round_trips_through_gzip() -> None:
+    """
+    gzip で圧縮したカタログを、MSF_COMPRESSION を指定して decode できることを確認する。
+
+    圧縮の有無は MSF_COMPRESSION property が伝えるため、decode 側は magic byte で
+    自動判定しない (draft-ietf-moq-msf-02 §5.5 (Catalog Compression) /
+    §12.1.1 (Compression Signaling))。
+    """
+    catalog = Catalog.parse(MINIMAL_CATALOG)
+
+    compressed = catalog.encode(compression=msf.COMPRESSION_GZIP)
+
+    # gzip の magic number で圧縮されていることを確認する (RFC 1952 §2.3.1)。
+    assert compressed[:2] == b"\x1f\x8b"
+    assert Catalog.decode(compressed, compression=msf.COMPRESSION_GZIP) == catalog
+
+    # 非圧縮として渡した場合は展開せず、JSON として解釈できないため拒否する
+    with pytest.raises(ValueError, match="invalid MSF catalog"):
+        Catalog.decode(compressed, compression=msf.COMPRESSION_NONE)
+
+
+def test_msf_rejects_an_unsupported_compression() -> None:
+    """
+    MSF_COMPRESSION の未サポート値 (2 以上) を拒否することを確認する。
+
+    draft-ietf-moq-msf-02 §12.1.1 (Compression Signaling) は 0 (uncompressed) と
+    1 (GZIP) を全実装が MUST support すると定める。
+    """
+    catalog_data = MINIMAL_CATALOG.encode()
+
+    with pytest.raises(ValueError, match="unsupported MSF compression value: 2"):
+        Catalog.decode(catalog_data, compression=2)
+    with pytest.raises(ValueError, match="unsupported MSF compression value: 2"):
+        MediaTimeline().encode(compression=2)
+    with pytest.raises(ValueError, match="unsupported MSF compression value: 2"):
+        EventTimeline().encode(compression=2)
+
+
 def test_catalog_reports_optional_members_as_empty() -> None:
     """
     publishTracks と initDataList が省略されたカタログで空列を返すことを確認する。
@@ -406,6 +444,32 @@ def test_catalog_builds_a_track_with_buffers_and_init_data() -> None:
     assert encoded.init_data_list == [{"id": "init", "type": "inline", "data": "AAAA"}]
 
 
+def test_init_data_carries_its_kind() -> None:
+    """
+    初期化データの種別を保持して往復できることを確認する。
+
+    draft-ietf-moq-msf-02 §5.1.7 (Initialization Data List) の `type` は `inline` /
+    `track-property` / `object-property` のいずれかである。
+    """
+    catalog = Catalog()
+    catalog.add_init_data(InitData("init", "0x11", kind="track-property"))
+
+    encoded = Catalog.decode(catalog.encode())
+
+    assert encoded.init_data_list == [{"id": "init", "type": "track-property", "data": "0x11"}]
+    assert InitData("init", "0x11", kind="track-property") == InitData(
+        "init", "0x11", kind="track-property"
+    )
+
+
+def test_init_data_rejects_an_unknown_kind() -> None:
+    """draft が定めない種別の初期化データを登録時に拒否することを確認する。"""
+    catalog = Catalog()
+
+    with pytest.raises(ValueError, match="unknown MSF initData type 'bogus'"):
+        catalog.add_init_data(InitData("init", "AAAA", kind="bogus"))
+
+
 def test_catalog_builds_a_track_with_auth_info_and_accessibility() -> None:
     """
     認可情報と accessibility 記述子を持つトラックを組み立てられることを確認する。
@@ -520,6 +584,39 @@ def test_catalog_rejects_an_unknown_packaging() -> None:
 
     with pytest.raises(ValueError, match="unknown MSF packaging 'bogus'"):
         catalog.add_track(Track("video", "bogus", True))
+
+
+def test_catalog_accepts_catalog_and_cmaf_packaging() -> None:
+    """
+    CMSF-01 が追加した packaging と SAP type を往復できることを確認する。
+
+    `catalog` は draft-ietf-moq-msf-02 §5.2.4 (Packaging)、`cmaf` は
+    draft-ietf-moq-cmsf-01 §3.5.1 (CMAF packaging type) の値である。cmaf の track は
+    initRef を必須とし、SAP type は Group が 1〜2、Object が 1 以上である
+    (draft-ietf-moq-cmsf-01 §3.1 / §3.5.2)。
+    """
+    catalog = Catalog()
+    cmaf = Track("video", "cmaf", True)
+    cmaf.init_ref = "init"
+    cmaf.max_grp_sap_starting_type = 2
+    cmaf.max_obj_sap_starting_type = 3
+    catalog.add_track(cmaf)
+    catalog.add_track(Track("sub", "catalog", True))
+    catalog.add_init_data(InitData("init", "AAAA"))
+
+    encoded = Catalog.decode(catalog.encode())
+
+    assert encoded.tracks == [
+        {
+            "name": "video",
+            "packaging": "cmaf",
+            "isLive": True,
+            "initRef": "init",
+            "maxGrpSapStartingType": 2,
+            "maxObjSapStartingType": 3,
+        },
+        {"name": "sub", "packaging": "catalog", "isLive": True},
+    ]
 
 
 def test_catalog_rejects_event_type_outside_an_event_timeline() -> None:
@@ -648,9 +745,34 @@ def test_template_resolves_entries() -> None:
 
     assert template.resolve_entry(0) == (1000, 1, 0, 5000)
     assert template.resolve_entry(3) == (1099, 4, 6, 5099)
-    # overflow する計算は `None` になる
-    overflow = Template(2**64 - 1, 2**64 - 1, 0, 0, 0, 0, 0, 0)
+    # i64 の範囲を超える計算は `None` になる
+    overflow = Template(2**63 - 1, 2**63 - 1, 0, 0, 0, 0, 0, 0)
     assert overflow.resolve_entry(2) is None
+
+
+def test_template_resolves_negative_media_times() -> None:
+    """
+    メディア PTS が負のテンプレートも計算できることを確認する。
+
+    draft-ietf-moq-msf-02 §7.4.1 (Template Format) の media time は i64 の整数であり、
+    負値を許す。
+    """
+    template = Template(-1000, 33, 0, 0, 0, 0, 0, 0)
+
+    assert template.resolve_entry(0) == (-1000, 0, 0, 0)
+    assert template.resolve_entry(2) == (-934, 0, 0, 0)
+
+    # 関数版も負のメディア PTS を受け付ける
+    assert msf.resolve_timeline_template([-1000, 33, [0, 0], [0, 0], 0, 0], 2) == (
+        -934,
+        0,
+        0,
+        0,
+    )
+
+    # i64 の範囲を超える入力は受け付けない
+    with pytest.raises(OverflowError):
+        Template(2**63, 0, 0, 0, 0, 0, 0, 0)
 
 
 def test_delta_update_builds_operations_without_json() -> None:
@@ -839,20 +961,50 @@ def test_media_timeline_round_trips() -> None:
     assert decoded == timeline
 
 
+def test_media_timeline_round_trips_negative_media_pts() -> None:
+    """
+    負のメディア PTS を持つメディアタイムラインが往復することを確認する。
+
+    draft-ietf-moq-msf-02 §7.1 (Media Timeline track payload) の pts_ms は i64 の整数で
+    あり、負値を許す。順序は非減少でなければならない。
+    """
+    timeline = MediaTimeline()
+    timeline.add(-500, 1, 2, 0)
+    timeline.add(0, 1, 3, 0)
+
+    encoded = timeline.encode()
+    decoded = MediaTimeline.decode(encoded)
+
+    assert encoded == b"[[-500,[1,2],0],[0,[1,3],0]]"
+    assert decoded.entries == [(-500, 1, 2, 0), (0, 1, 3, 0)]
+
+    # i64 の範囲を超えるメディア PTS は受け付けない
+    with pytest.raises(OverflowError):
+        MediaTimeline().add(2**63, 0, 0, 0)
+
+
 def test_media_timeline_round_trips_through_gzip() -> None:
     """
-    gzip で圧縮したメディアタイムラインを decode が自動展開することを確認する。
+    gzip で圧縮したメディアタイムラインを、MSF_COMPRESSION を指定して decode できることを
+    確認する。gzip の magic byte による自動展開は行わない。
 
-    (draft-ietf-moq-msf-02 §7.1 (Media Timeline track payload))
+    (draft-ietf-moq-msf-02 §7.1 (Media Timeline track payload) /
+    §12.1.1 (Compression Signaling))
     """
     timeline = MediaTimeline()
     timeline.add(1000, 1, 2, 0)
 
-    compressed = timeline.encode(gzip=True)
+    compressed = timeline.encode(compression=msf.COMPRESSION_GZIP)
 
     # gzip の magic number で圧縮されていることを確認する (RFC 1952 §2.3.1)。
     assert compressed[:2] == b"\x1f\x8b"
-    assert MediaTimeline.decode(compressed).entries == [(1000, 1, 2, 0)]
+    assert MediaTimeline.decode(compressed, compression=msf.COMPRESSION_GZIP).entries == [
+        (1000, 1, 2, 0)
+    ]
+
+    # 非圧縮として渡した場合は展開せず、JSON として解釈できないため拒否する
+    with pytest.raises(ValueError, match="invalid MSF catalog"):
+        MediaTimeline.decode(compressed, compression=msf.COMPRESSION_NONE)
 
 
 def test_media_timeline_rejects_a_malformed_document() -> None:
@@ -890,17 +1042,43 @@ def test_event_timeline_round_trips() -> None:
     assert decoded == timeline
 
 
+def test_event_timeline_round_trips_negative_media_pts() -> None:
+    """
+    負のメディア PTS を持つイベントタイムラインが往復することを確認する。
+
+    draft-ietf-moq-msf-02 §8.2 (Event Timeline data format) の `M` は i64 の整数であり、
+    負値を許す。
+    """
+    timeline = EventTimeline()
+    timeline.add_media_pts(-5, '{"kind":"a"}')
+
+    assert EventTimeline.decode(timeline.encode()).entries == [{"M": -5, "data": {"kind": "a"}}]
+
+    # i64 の範囲を超えるメディア PTS は受け付けない
+    with pytest.raises(OverflowError):
+        EventTimeline().add_media_pts(2**63, "{}")
+
+
 def test_event_timeline_round_trips_through_gzip() -> None:
     """
-    gzip で圧縮したイベントタイムラインを decode が自動展開することを確認する。
+    gzip で圧縮したイベントタイムラインを、MSF_COMPRESSION を指定して decode できることを
+    確認する。gzip の magic byte による自動展開は行わない。
+
+    (draft-ietf-moq-msf-02 §12.1.1 (Compression Signaling))
     """
     timeline = EventTimeline()
     timeline.add_wallclock(99, '{"kind":"b"}')
 
-    compressed = timeline.encode(gzip=True)
+    compressed = timeline.encode(compression=msf.COMPRESSION_GZIP)
 
     assert compressed[:2] == b"\x1f\x8b"
-    assert EventTimeline.decode(compressed).entries == [{"T": 99, "data": {"kind": "b"}}]
+    assert EventTimeline.decode(compressed, compression=msf.COMPRESSION_GZIP).entries == [
+        {"T": 99, "data": {"kind": "b"}}
+    ]
+
+    # 非圧縮として渡した場合は展開せず、JSON として解釈できないため拒否する
+    with pytest.raises(ValueError, match="invalid MSF catalog"):
+        EventTimeline.decode(compressed, compression=msf.COMPRESSION_NONE)
 
 
 def test_event_timeline_rejects_data_that_is_not_json() -> None:
@@ -995,6 +1173,17 @@ def test_uri_rejects_a_scheme_other_than_moqt() -> None:
         Uri.parse("https://example.com/live#msf:ns--video")
 
 
+def test_uri_rejects_userinfo() -> None:
+    """
+    authority に userinfo を含む MSF URI を拒否することを確認する。
+
+    RFC 3986 §3.2.1 (User Information) は `user:password` 形式を deprecated とし、
+    受け取った reference 中の userinfo を拒否する選択を許す。moqt-rs はこの選択を採る。
+    """
+    with pytest.raises(ValueError, match="MOQT URI authority MUST NOT contain userinfo"):
+        Uri.parse("moqt://user:pass@example.com/live#msf:ns--video")
+
+
 def test_uri_rejects_a_fragment_without_the_msf_prefix() -> None:
     """
     fragment が `msf:` で始まらない場合に拒否することを確認する。
@@ -1065,7 +1254,7 @@ def test_resolve_timeline_template_rejects_a_short_array() -> None:
 
 def test_resolve_timeline_template_reports_overflow_as_none() -> None:
     """計算が overflow する場合は `None` を返すことを確認する。"""
-    template = [2**64 - 1, 2**64 - 1, [0, 0], [0, 0], 0, 0]
+    template = [2**63 - 1, 2**63 - 1, [0, 0], [0, 0], 0, 0]
 
     assert msf.resolve_timeline_template(template, 2) is None
 

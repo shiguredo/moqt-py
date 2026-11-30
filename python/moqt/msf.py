@@ -18,6 +18,11 @@ Track 識別子 (``namespace--track``) と、その構成要素である namespa
 ``parse_track_name`` / ``serialize_track_name`` が構成要素である。``moqt.c4m`` の
 ``AuthorizationContext`` が要求する ``tns`` / ``tn`` は後者の表現である。
 
+カタログとタイムラインの encode / decode は ``compression`` 引数を取る。値は
+MSF_COMPRESSION property の値であり、``COMPRESSION_NONE`` (0) または
+``COMPRESSION_GZIP`` (1) を渡す。gzip の magic byte による自動判定は行わない
+(draft-ietf-moq-msf-02 §12.1.1 (Compression Signaling))。
+
 MSF は draft 由来であり、将来の改訂で変更される可能性がある。
 """
 
@@ -54,8 +59,18 @@ MSF_VERSION: str = _native.MSF_VERSION
 CATALOG_TRACK_NAME: bytes = _native.MSF_CATALOG_TRACK_NAME
 """カタログを配信する Track 名 (draft-ietf-moq-msf-02 §5 (Catalog))。"""
 
+COMPRESSION_NONE: int = _native.COMPRESSION_NONE
+"""MSF_COMPRESSION の値 0。payload は非圧縮である
+(draft-ietf-moq-msf-02 §12.1.2 (MSF Compression Values))。"""
+
+COMPRESSION_GZIP: int = _native.COMPRESSION_GZIP
+"""MSF_COMPRESSION の値 1。payload は gzip (RFC 1952) で圧縮されている
+(draft-ietf-moq-msf-02 §12.1.2 (MSF Compression Values))。"""
+
 __all__ = [
     "CATALOG_TRACK_NAME",
+    "COMPRESSION_GZIP",
+    "COMPRESSION_NONE",
     "MSF_VERSION",
     "Accessibility",
     "AuthInfo",

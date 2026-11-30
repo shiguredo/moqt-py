@@ -4,7 +4,13 @@ import json
 
 from hypothesis import given
 from hypothesis import strategies as st
-from moqt.msf import Catalog, EventTimeline, MediaTimeline
+from moqt.msf import (
+    COMPRESSION_GZIP,
+    COMPRESSION_NONE,
+    Catalog,
+    EventTimeline,
+    MediaTimeline,
+)
 
 # MSF のタイムラインが運ぶ値の範囲。Group ID と Object ID は vi64 の全域を取る。
 TIMELINE_FIELDS = st.integers(min_value=0, max_value=2**62 - 1)
@@ -16,6 +22,9 @@ EVENT_DATA = st.dictionaries(
     st.integers() | st.text(max_size=8),
     max_size=4,
 )
+
+# MSF_COMPRESSION property の値 (draft-ietf-moq-msf-02 §12.1.2)。
+COMPRESSIONS = st.sampled_from([COMPRESSION_NONE, COMPRESSION_GZIP])
 
 # カタログのトラック名は空でなく、NUL を含まず、名前が重複しない必要がある
 # (draft-ietf-moq-msf-02 §5.2.3 (Track name) / §11.2.1 (Producing bytes from a JSON string))。
@@ -36,18 +45,19 @@ TRACK_NAMES = st.lists(
         st.tuples(TIMELINE_FIELDS, TIMELINE_FIELDS, TIMELINE_FIELDS, TIMELINE_FIELDS),
         max_size=16,
     ),
-    gzip=st.booleans(),
+    compression=COMPRESSIONS,
 )
 def prop_media_timeline_round_trips(
     entries: list[tuple[int, int, int, int]],
     *,
-    gzip: bool,
+    compression: int,
 ) -> None:
     """
     任意のメディアタイムラインが encode と decode で往復することを確認する。
 
-    gzip 圧縮の有無にかかわらず同じエントリ列が復元されることを検証する。
-    (draft-ietf-moq-msf-02 §7.1 (Media Timeline track payload))
+    MSF_COMPRESSION が非圧縮でも gzip でも同じエントリ列が復元されることを検証する。
+    (draft-ietf-moq-msf-02 §7.1 (Media Timeline track payload) /
+    §12.1.1 (Compression Signaling))
     """
     # v02 は media time の非減少順を要求するため、PTS で安定ソートしてから追加する
     # (draft-ietf-moq-msf-02 §7.1 (Media Timeline track payload))。
@@ -56,7 +66,9 @@ def prop_media_timeline_round_trips(
     for pts_ms, group_id, object_id, wallclock_ms in ordered:
         timeline.add(pts_ms, group_id, object_id, wallclock_ms)
 
-    decoded = MediaTimeline.decode(timeline.encode(gzip=gzip))
+    decoded = MediaTimeline.decode(
+        timeline.encode(compression=compression), compression=compression
+    )
 
     assert decoded.entries == ordered
 
@@ -71,12 +83,12 @@ def prop_media_timeline_round_trips(
         ),
         max_size=8,
     ),
-    gzip=st.booleans(),
+    compression=COMPRESSIONS,
 )
 def prop_event_timeline_round_trips(
     entries: list[tuple[str, int, int, dict[str, int | str]]],
     *,
-    gzip: bool,
+    compression: int,
 ) -> None:
     """
     任意のイベントタイムラインが encode と decode で往復することを確認する。
@@ -101,7 +113,9 @@ def prop_event_timeline_round_trips(
             timeline.add_media_pts(first, encoded_data)
             expected.append({"M": first, "data": data})
 
-    decoded = EventTimeline.decode(timeline.encode(gzip=gzip))
+    decoded = EventTimeline.decode(
+        timeline.encode(compression=compression), compression=compression
+    )
 
     assert decoded.entries == expected
 

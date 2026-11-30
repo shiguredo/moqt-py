@@ -1610,6 +1610,7 @@ def test_object_properties_round_trip() -> None:
     properties.add(PROP_PRIOR_GROUP_ID_GAP, 2)
     properties.add(PROP_PRIOR_OBJECT_ID_GAP, 7)
     properties.add(0x0D, b"\x01\x02\x03")
+    properties.add(moqt.PROP_MSF_COMPRESSION, 1)
 
     encoded = properties.encode()
     decoded, consumed = ObjectProperties.decode(encoded)
@@ -1618,6 +1619,7 @@ def test_object_properties_round_trip() -> None:
     assert decoded == properties
     assert decoded.prior_group_id_gap == 2
     assert decoded.prior_object_id_gap == 7
+    assert decoded.msf_compression == 1
     assert decoded.to_dict()[0x0D] == b"\x01\x02\x03"
 
 
@@ -1689,11 +1691,13 @@ def test_track_properties_accessors() -> None:
     properties.add(moqt.PROP_DEFAULT_PUBLISHER_PRIORITY, 200)
     properties.add(moqt.PROP_DEFAULT_PUBLISHER_GROUP_ORDER, 0x2)
     properties.add(moqt.PROP_DYNAMIC_GROUPS, 1)
+    properties.add(moqt.PROP_MSF_COMPRESSION, 1)
 
-    assert len(properties) == 3
+    assert len(properties) == 4
     assert properties.default_publisher_priority == 200
     assert properties.default_publisher_group_order == 0x2
     assert properties.dynamic_groups == 1
+    assert properties.msf_compression == 1
     assert properties.to_dict()[moqt.PROP_DYNAMIC_GROUPS] == 1
     assert properties.has_unknown_mandatory is False
 
@@ -2613,6 +2617,72 @@ def test_session_reports_the_last_error() -> None:
     assert client.last_error is None
 
 
+def test_recv_session_closed_reports_a_peer_closed_event() -> None:
+    """
+    peer 起点のセッション終了を `peer_closed` イベントとして観測できることを確認する。
+
+    transport が観測した終了コードと理由を状態機械へ渡すと、自側の `close` と区別した
+    `peer_closed` イベントが発行され、セッションは `closed` になる
+    (draft-ietf-moq-transport-23 §12.2 (Session Termination Codes))。
+    """
+    client, _server = _setup()
+
+    events = client.recv_session_closed(0x10, "peer is going away")
+
+    assert [(event.kind, event.code, event.reason) for event in events] == [
+        ("peer_closed", 0x10, "peer is going away")
+    ]
+    assert client.state() == "closed"
+    assert client.established is False
+    assert client.last_error is not None
+    assert "peer is going away" in client.last_error
+
+
+def test_recv_session_closed_is_ignored_after_the_session_closed() -> None:
+    """
+    既に終了したセッションへの peer 起点の終了通知を無視することを確認する。
+
+    自側の `close` で `close` イベントを発行済みの場合、後から届いた transport の終了は
+    状態を変えない。
+    """
+    client, _server = _setup()
+    assert [event.kind for event in client.close(0, "done")] == ["close"]
+
+    assert client.recv_session_closed(0x10, "late peer close") == []
+    assert client.state() == "closed"
+
+
+def test_close_carries_an_arbitrary_reason() -> None:
+    """
+    `close` の理由に任意の文字列を渡せることを確認する。
+
+    状態機械の終了理由は transport へ渡せる任意の文字列であり、既知の文言に
+    置き換えられない。
+    """
+    client, _server = _setup()
+
+    events = client.close(0x1, "custom reason")
+
+    assert [(event.kind, event.code, event.reason) for event in events] == [
+        ("close", 0x1, "custom reason")
+    ]
+
+
+def test_normalize_session_termination_code_classifies_transport_codes() -> None:
+    """
+    transport 由来の終了コードを既知の値として分類できることを確認する。
+
+    既知のコードはそのまま返り、未知のコード (greasing 値) は
+    `SESSION_INTERNAL_ERROR` になる (draft-ietf-moq-transport-23 §13 (Grease))。
+    """
+    assert moqt.normalize_session_termination_code(moqt.SESSION_NO_ERROR) == moqt.SESSION_NO_ERROR
+    assert (
+        moqt.normalize_session_termination_code(moqt.SESSION_PROTOCOL_VIOLATION)
+        == moqt.SESSION_PROTOCOL_VIOLATION
+    )
+    assert moqt.normalize_session_termination_code(0x12345) == moqt.SESSION_INTERNAL_ERROR
+
+
 def test_next_local_request_id_requires_an_established_session() -> None:
     """SETUP が終わるまで `next_local_request_id` が失敗することを確認する。"""
     client = Session.client("c")
@@ -3120,9 +3190,14 @@ def test_track_status_state_accessor_reports_an_ok_response() -> None:
     ok = server.send_request_ok(
         status_request_id,
         {moqt.PARAM_LARGEST_OBJECT: (3, 4)},
-        {},
+        {moqt.PROP_DEFAULT_PUBLISHER_PRIORITY: 200},
     )
-    client.receive_request_stream(4, _message_data(ok[0]), "local")
+    received = client.receive_request_stream(4, _message_data(ok[0]), "local")
+
+    # TRACK_STATUS_OK が運んだ Track Properties は request_ok イベントに載る
+    accepted = [event for event in received if event.kind == "request_ok"]
+    assert len(accepted) == 1
+    assert accepted[0].track_properties == {moqt.PROP_DEFAULT_PUBLISHER_PRIORITY: 200}
 
     entry = client.track_status_request(status_request_id)
     assert entry is not None
@@ -3491,6 +3566,32 @@ def test_received_subgroup_header_alone_does_not_resolve_the_subgroup_id() -> No
     assert len(accepted) == 1
     assert accepted[0].object_id == 9
     assert accepted[0].subgroup_id == 9
+
+
+def test_received_subgroup_keeps_the_first_object_id_as_the_subgroup_id() -> None:
+    """
+    Subgroup ID を最初の Object ID として決めるモードで、2 個目以降の Object にも
+    同じ Subgroup ID が載ることを確認する。
+
+    Subgroup ID は最初の Object ID であり、後続 Object の ID に追随しない
+    (draft-ietf-moq-transport-23 §11.3.1 (Subgroup Header))。
+    """
+    client, server = _setup()
+    _subscribe_round_trip(client, server, 4)
+
+    header = encode_varint(0x32) + encode_varint(1) + encode_varint(7)
+    first = encode_varint(9) + encode_varint(5) + b"first"
+    # 2 個目以降の Object ID は prev + delta + 1 で解決される
+    # (draft-ietf-moq-transport-23 §11.3.1 (Subgroup Header))。
+    second = encode_varint(0) + encode_varint(6) + b"second"
+
+    objects, events = client.receive_data_stream(2, header + first + second, 0x10)
+    assert len(objects) == 2
+    accepted = [event for event in events if event.kind == "object"]
+    assert [(event.object_id, event.subgroup_id) for event in accepted] == [
+        (9, 9),
+        (10, 9),
+    ]
 
 
 def test_received_subgroup_reports_an_explicit_subgroup_id_from_the_header() -> None:

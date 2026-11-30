@@ -690,15 +690,20 @@ class Runtime:
             await self._apply_events(self._core.close(code, reason))
         await self._ops.close(code, reason)
 
-    async def receive_session_closed(self) -> None:
-        """peer が WebTransport session を閉じたことをセッション終了として反映する。
+    async def receive_session_closed(self, code: int = 0, reason: str = "") -> None:
+        """peer が transport 層でセッションを終了したことを反映する。
 
-        終了コードと理由は接続方式によってはトランスポート層にしか無いため、ここでは
-        0 と空文字で通知する。MOQT の状態機械が終了コードを持っている場合は
-        `_handle_close` が先にセッションを終了させるため、この経路は使われない。
-        トランスポートは既に閉じているため、ここから close は送らない。
+        transport が観測した終了コードと理由を状態機械へ渡し、`peer_closed` イベントとして
+        処理する。transport は既に閉じているため、ここから close は送らない。
+        状態機械が既に終了している場合はイベントが発行されないため、その場合は
+        このコードと理由でセッションを終了状態にする
+        (draft-ietf-moq-transport-23 §12.2 (Session Termination Codes))。
         """
-        await self._finish_session(0, "")
+        if self._closed:
+            return
+        await self._apply_events(self._core.recv_session_closed(code, reason))
+        if not self._closed:
+            await self._finish_session(code, reason)
 
     # ─── 低レベル操作 ───────────────────────────────────────
 
@@ -1632,6 +1637,8 @@ class Runtime:
                 await self._notify(self._events.on_established)
             elif kind == "close":
                 await self._handle_close(event)
+            elif kind == "peer_closed":
+                await self._handle_peer_close(event)
             elif kind == "object":
                 await self._handle_object(event)
             elif kind in {
@@ -2012,6 +2019,18 @@ class Runtime:
         # 状態機械が閉じたセッションは、peer が終了コードと理由を観測できるよう
         # トランスポートでも閉じる。peer 起点の終了ではトランスポート側が no-op になる
         await self._ops.close(code, reason)
+
+    async def _handle_peer_close(self, event: NativeEvent) -> None:
+        """peer 起点のセッション終了を処理する。
+
+        transport は既に閉じているため、終了コードを送り返さない。終了コードと理由は
+        transport が観測した値をそのまま保持する
+        (draft-ietf-moq-transport-23 §12.2 (Session Termination Codes))。
+        """
+        code = int(event.code or 0)
+        reason = str(event.reason or "")
+        logger.debug("MOQT peer closed the session: code=%s reason=%s", code, reason)
+        await self._finish_session(code, reason)
 
     async def _finish_session(self, code: int, reason: str) -> None:
         """セッションを終了状態にし、待ち合わせとアプリケーションへ通知する。"""

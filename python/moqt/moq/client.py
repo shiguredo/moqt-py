@@ -1185,21 +1185,24 @@ class Client:
         """セッションの確立を記録する。"""
         logger.debug("transport session ready: %s", session_id)
 
-    async def _on_transport_closed(self) -> None:
+    async def _on_transport_closed(self, code: int, reason: str) -> None:
         """トランスポートの終了を MOQT セッションの終了として扱う。
 
         SETUP 完了前の終了は接続失敗として `connect()` へ伝える。SETUP 完了後の終了は
-        MOQT セッションの終了としてアプリへ通知する。終了コードと理由は状態機械が
-        持たないため、アプリが観測した場合は `Client.close` が送出する
-        `TransportClosedError` で伝える。
+        transport が観測した終了コードと理由を状態機械へ渡し、`peer_closed` として
+        アプリへ通知する。
         """
         if not self.established:
             # 接続前、または MOQT セッションが状態機械の終了通知で既に終了している場合
-            self._fail_connect(ConnectionError("the transport closed before MOQT SETUP completed"))
+            self._fail_connect(
+                ConnectionError(
+                    f"the transport closed before MOQT SETUP completed: code={code} reason={reason}"
+                )
+            )
             return
         runtime = self._runtime
         if runtime is not None:
-            await runtime.receive_session_closed()
+            await runtime.receive_session_closed(code, reason)
 
     def _fail_connect(self, error: BaseException) -> None:
         """最初の接続エラーを保存して待機中の connect を起こす。"""

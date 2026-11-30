@@ -1,12 +1,12 @@
 """LOC (Low Overhead Media Container) のプロパティ。
 
-draft-ietf-moq-loc-04 の LOC Properties を encode / decode する。プロパティ ID の
+draft-ietf-moq-loc-05 の LOC Properties を encode / decode する。プロパティ ID の
 偶奇で値の型が決まる。偶数 ID は vi64、奇数 ID は長さ付きバイト列である
-(draft-ietf-moq-loc-04 §2.3)。
+(draft-ietf-moq-loc-05 §2.3)。
 
 LOC Properties は Public と Private に分類され、Public は MOQT の Object
 Properties に、Private は MOQT の Object Payload に置かれる
-(draft-ietf-moq-loc-04 §2.2)。どちらに置くかはアプリケーション層の責務であり、
+(draft-ietf-moq-loc-05 §2.2)。どちらに置くかはアプリケーション層の責務であり、
 このモジュールは両者を区別しない。
 
 LOC は draft 由来であり、将来の改訂で変更される可能性がある。
@@ -15,7 +15,7 @@ LOC は draft 由来であり、将来の改訂で変更される可能性があ
 from moqt import _native
 from moqt._native import LocProperties as Properties
 
-# LOC プロパティ ID (draft-ietf-moq-loc-04 §2.3)
+# LOC プロパティ ID (draft-ietf-moq-loc-05 §2.3)
 
 TIMESTAMP: int = _native.LOC_PROP_TIMESTAMP
 """エンコードされたメディアフレームのタイムスタンプ (§2.3.1.1)。"""

@@ -28,13 +28,14 @@ StopSendingCallback = Callable[[int, int | None], Awaitable[None]]
 DatagramCallback = Callable[[bytes], Awaitable[None]]
 # セッションの確立と終了を受け取るコールバック。
 SessionReadyCallback = Callable[[int], Awaitable[None]]
-SessionClosedCallback = Callable[[], Awaitable[None]]
+SessionClosedCallback = Callable[[int, str], Awaitable[None]]
 # サーバー側で接続ごとのイベントを受け取るコールバック。
 ServerStreamDataCallback = Callable[["ServerSession", int, bytes, bool], Awaitable[None]]
 ServerStreamResetCallback = Callable[["ServerSession", int, int | None], Awaitable[None]]
 ServerStopSendingCallback = Callable[["ServerSession", int, int | None], Awaitable[None]]
 ServerDatagramCallback = Callable[["ServerSession", bytes], Awaitable[None]]
 ServerSessionCallback = Callable[["ServerSession"], Awaitable[None]]
+ServerSessionClosedCallback = Callable[["ServerSession", int, str], Awaitable[None]]
 
 
 class TransportClosedError(ConnectionError):
@@ -277,7 +278,7 @@ class ClientTransport:
             self._last_close = (int(event.code or 0), event.reason or "")
             callback = self._on_session_closed
             if callback is not None:
-                await callback()
+                await callback(*self._last_close)
         elif kind == "error":
             logger.warning("transport error: %s", event.message)
 
@@ -394,7 +395,7 @@ class ServerTransport:
         self._io: IoServer | None = None
         self._sessions: dict[int, ServerSession] = {}
         self._on_session_ready: ServerSessionCallback | None = None
-        self._on_session_closed: ServerSessionCallback | None = None
+        self._on_session_closed: ServerSessionClosedCallback | None = None
         self._on_stream_data: ServerStreamDataCallback | None = None
         self._on_stream_reset: ServerStreamResetCallback | None = None
         self._on_stop_sending: ServerStopSendingCallback | None = None
@@ -412,7 +413,7 @@ class ServerTransport:
         """接続の確立を受け取るコールバックを登録する。"""
         self._on_session_ready = callback
 
-    def on_session_closed(self, callback: ServerSessionCallback) -> None:
+    def on_session_closed(self, callback: ServerSessionClosedCallback) -> None:
         """接続の終了を受け取るコールバックを登録する。"""
         self._on_session_closed = callback
 
@@ -512,7 +513,7 @@ class ServerTransport:
                 return
             callback = self._on_session_closed
             if callback is not None:
-                await callback(session)
+                await callback(session, int(event.code or 0), event.reason or "")
             return
         session = self._session(event)
         if session is None:

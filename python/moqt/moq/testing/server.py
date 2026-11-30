@@ -857,8 +857,20 @@ class Server:
         """
         await self._open_connection(session)
 
-    async def _on_session_closed(self, session: IoServerSession) -> None:
-        """閉じた接続の MOQT 状態を破棄する。"""
+    async def _on_session_closed(
+        self,
+        session: IoServerSession,
+        code: int,
+        reason: str,
+    ) -> None:
+        """閉じた接続の MOQT 状態を破棄する。
+
+        transport が観測した終了コードと理由を状態機械へ渡してから接続を破棄する。
+        待っている request は `peer_closed` として失敗する。
+        """
+        connection = self._connections.get(session.connection_id)
+        if connection is not None:
+            await connection.runtime.receive_session_closed(code, reason)
         self._connections.pop(session.connection_id, None)
 
     async def _on_stream_data(

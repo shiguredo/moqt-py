@@ -1381,6 +1381,18 @@ impl CoreEvent {
         }
     }
 
+    /// peer 起点のセッション終了を表すイベントを作る。
+    ///
+    /// 自側が決めた `close` と区別する。transport は既に閉じているため、I/O 層は
+    /// このイベントで接続を閉じ直さない。
+    fn peer_closed(code: u64, reason: &str) -> Self {
+        Self {
+            code: Some(code),
+            reason: Some(reason.to_string()),
+            ..Self::simple("peer_closed")
+        }
+    }
+
     fn with_message(
         kind: &'static str,
         message: Py<PyDict>,
@@ -1412,9 +1424,12 @@ impl CoreEvent {
 
 /// 制御メッセージの生バイト列から Track Properties を取り出す。
 ///
-/// 状態機械のイベントは応答の Track Properties を運ばないため、受信した生バイト列を
-/// デコードして取り出す。Track Properties を運ばないメッセージと、まだ本文全体が
-/// 揃っていないバイト列では `None` を返す。
+/// request stream の先頭メッセージは状態機械がイベントを発行しないため、moqt-py が
+/// メッセージ本体からイベントを組み立てる。Track Properties を運ぶメッセージ
+/// (SUBSCRIBE_OK / REQUEST_OK) が先頭に届いた場合はここで復号する。状態機械が発行する
+/// `RequestOkReceived` は `track_properties` を直接運ぶため、この関数を使わない。
+/// Track Properties を運ばないメッセージと、まだ本文全体が揃っていないバイト列では
+/// `None` を返す。
 /// (draft-ietf-moq-transport-23 §8.4 (Track and Object Properties))
 pub(crate) fn decode_track_properties_data(
     py: Python<'_>,
@@ -1432,6 +1447,17 @@ pub(crate) fn decode_track_properties_data(
         Some(properties) => Ok(Some(track_properties_to_python(py, &properties)?)),
         None => Ok(None),
     }
+}
+
+/// transport が通知したセッション終了コードを、既知の Session Termination コードとして
+/// 扱える値へ正規化する。
+///
+/// 未知のコード (greasing 値) は `SESSION_INTERNAL_ERROR` になる。peer 起点の終了で
+/// transport から受け取った `code` を分類するために使う
+/// (draft-ietf-moq-transport-23 §13 (Grease))。
+#[pyfunction]
+pub(crate) fn normalize_session_termination_code(code: u64) -> u64 {
+    shiguredo_moqt::error::normalize_session_termination_code(code)
 }
 
 #[pymethods]
@@ -2071,14 +2097,17 @@ impl CoreSession {
                         object.payload_length,
                         acceptance,
                     ));
-                    let header = self.data_headers.get(&stream_id).copied();
                     // Subgroup ID を最初の Object ID として決めるモードでは、最初の
-                    // Object を受信した時点で確定する。ヘッダ受信直後は決まらないため
-                    // `None` のままになる
+                    // Object を受信した時点で確定する。2 個目以降の Object でも同じ値を
+                    // 報告できるよう、ヘッダ情報へ記録する
                     // (draft-ietf-moq-transport-23 §11.3.1 (Subgroup Header))。
-                    let subgroup_id = header
-                        .and_then(|info| info.subgroup_id)
-                        .or_else(|| decoder.resolved_subgroup_id());
+                    if let Some(info) = self.data_headers.get_mut(&stream_id)
+                        && info.subgroup_id.is_none()
+                    {
+                        info.subgroup_id = Some(object.object_id);
+                    }
+                    let header = self.data_headers.get(&stream_id).copied();
+                    let subgroup_id = header.and_then(|info| info.subgroup_id);
                     events.push(CoreEvent::object(
                         Some(stream_id),
                         ObjectEventParts {
@@ -2310,16 +2339,23 @@ impl CoreSession {
             SessionEvent::CloseSession(error) => {
                 self.established = false;
                 self.last_error = Some(format!("{:#x} {}", error.code, error.reason));
-                Ok(CoreEvent::close(error.code, error.reason))
+                Ok(CoreEvent::close(error.code, &error.reason))
+            }
+            SessionEvent::PeerClosed(error) => {
+                // peer 起点の終了では local の終了コードを transport へ送り返さない。
+                // 接続は既に閉じているため、I/O 層はこのイベントで close しない
+                self.established = false;
+                self.last_error = Some(format!("{:#x} {}", error.code, error.reason));
+                Ok(CoreEvent::peer_closed(error.code, &error.reason))
             }
             SessionEvent::RequestOkReceived {
                 request_id,
                 request_kind,
+                track_properties,
                 parameters,
             } => {
                 let body = PyDict::new(py);
                 body.set_item("request_kind", request_kind_to_python(request_kind))?;
-                let track_properties = decode_track_properties_data(py, &data)?;
                 Ok(CoreEvent::with_message(
                     "request_ok",
                     body.unbind(),
@@ -2327,7 +2363,7 @@ impl CoreSession {
                     Some(request_id),
                     Some(message_parameters_to_python(py, &parameters)?),
                 )
-                .with_track_properties(track_properties))
+                .with_track_properties(Some(track_properties_to_python(py, &track_properties)?)))
             }
             SessionEvent::FetchOkReceived {
                 request_id,
@@ -2984,8 +3020,8 @@ impl CoreSession {
                     }
                 }
             }
-            // 状態機械のイベントは応答メッセージの Track Properties を運ばないため、
-            // 受信した生バイト列を渡して応答イベントへ載せられるようにする
+            // 受信した生バイト列を `message_data` として応答イベントへ載せ、
+            // そのまま peer へ中継できるようにする
             events.extend(self.drain_events_with_data(py, raw)?);
         }
 
@@ -3430,19 +3466,27 @@ impl CoreSession {
 
     /// セッションを閉じる。
     ///
-    /// 理由はライブラリが 'static な文字列しか受け取らないため、既知の理由だけを
-    /// そのまま渡し、それ以外は internal error として扱う。
+    /// `reason` は任意の文字列を渡せる。空文字列も受理する。
     #[pyo3(signature = (code, reason="internal error"))]
     fn close(&mut self, py: Python<'_>, code: u64, reason: &str) -> PyResult<Vec<CoreEvent>> {
-        let reason: &'static str = match reason {
-            "no error" => "no error",
-            "unauthorized" => "unauthorized",
-            "protocol violation" => "protocol violation",
-            "going away" => "going away",
-            "internal error" => "internal error",
-            _ => "internal error",
-        };
-        self.session.close(code, reason);
+        self.session.close(code, reason.to_string());
+        self.drain_events(py)
+    }
+
+    /// peer が transport 層でセッションを終了したことを通知する。
+    ///
+    /// `peer_closed` イベントを発行してセッションを `closing` にする。transport は既に
+    /// 閉じているため、I/O 層はこのイベントで接続を閉じ直さない。`code` は transport が
+    /// 通知した値のままであり、既知コードとして扱うかは
+    /// `normalize_session_termination_code` で判定する。
+    #[pyo3(signature = (code, reason=""))]
+    fn recv_session_closed(
+        &mut self,
+        py: Python<'_>,
+        code: u64,
+        reason: &str,
+    ) -> PyResult<Vec<CoreEvent>> {
+        self.session.recv_session_closed(code, reason.to_string());
         self.drain_events(py)
     }
 

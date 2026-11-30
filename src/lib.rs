@@ -103,7 +103,7 @@ mod _native {
         decode_varint_prefix, encode_varint, is_padding_datagram, setup_stream_type,
     };
     #[pymodule_export]
-    use crate::core::{CoreEvent, CoreSession};
+    use crate::core::{CoreEvent, CoreSession, normalize_session_termination_code};
     #[pymodule_export]
     use crate::fetch_encoder::FetchEncoder;
 

@@ -768,7 +768,7 @@ class Catalog:
         §5.2.4 の許容値でない場合と、トラックのフィールドの型が合わない場合は
         この時点で `ValueError` になる。
         """
-    def apply_delta(self, /, text: str, namespace: str |None = None) -> None:
+    def apply_delta(self, /, text: str, namespace: str |None = None, compression: int = 0) -> None:
         """
         delta 更新をこのカタログへ適用する。
         
@@ -787,17 +787,23 @@ class Catalog:
         組み立てた操作を適用する場合に使う。
         """
     @staticmethod
-    def decode(data: bytes) -> Catalog:
+    def decode(data: bytes, compression: int = 0) -> Catalog:
         """
         JSON バイト列からカタログを読み込む。
         
+        `compression` はカタログを運ぶ MSF_COMPRESSION property の値である。0 は非圧縮、
+        1 は gzip であり、gzip 以外の値は `ValueError` になる。gzip の magic byte による
+        自動判定は行わない (draft-ietf-moq-msf-02 §5.5 (Catalog Compression) / §12.1.1)。
         draft の MUST に違反する文書は `ValueError` になる。delta 更新の文書を
         渡した場合は [`DeltaUpdate`] を使うよう促す `ValueError` になる。
         """
-    def encode(self, /) -> bytes:
+    def encode(self, /, compression: int = 0) -> bytes:
         """
         カタログを JSON バイト列へ書き出す。
         
+        `compression` はカタログを運ぶ MSF_COMPRESSION property の値である。0 は非圧縮、
+        1 は gzip である。gzip 以外の値は `ValueError` になる
+        (draft-ietf-moq-msf-02 §5.5 (Catalog Compression) / §12.1.1)。
         書き出す前に draft の MUST を検証する。手組みの不正な値は `ValueError` になる。
         """
     @property
@@ -828,7 +834,7 @@ class Catalog:
         真にすると、それ以降の delta 更新によるトラックの追加と複製が拒否される。
         """
     @staticmethod
-    def parse(text: str) -> Catalog:
+    def parse(text: str, compression: int = 0) -> Catalog:
         """
         JSON 文字列からカタログを読み込む。
         """
@@ -1355,6 +1361,26 @@ class CloneTrack:
     def max_group_duration(self, /, value: int |None) -> None:
         """
         最大 Group 長 (ms) (draft-ietf-moq-msf-02 §5.2.26 (Maximum Group Duration))。
+        """
+    @property
+    def max_grp_sap_starting_type(self, /) -> int |None:
+        """
+        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。cmaf でのみ使う。
+        """
+    @max_grp_sap_starting_type.setter
+    def max_grp_sap_starting_type(self, /, value: int |None) -> None:
+        """
+        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。cmaf でのみ使う。
+        """
+    @property
+    def max_obj_sap_starting_type(self, /) -> int |None:
+        """
+        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。cmaf でのみ使う。
+        """
+    @max_obj_sap_starting_type.setter
+    def max_obj_sap_starting_type(self, /, value: int |None) -> None:
+        """
+        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。cmaf でのみ使う。
         """
     @property
     def mime_type(self, /) -> str |None:
@@ -2002,16 +2028,21 @@ class DeltaUpdate:
         複製は親トラックの属性を継承し、再定義した属性だけを上書きする。
         """
     @staticmethod
-    def decode(data: bytes) -> DeltaUpdate:
+    def decode(data: bytes, compression: int = 0) -> DeltaUpdate:
         """
         JSON バイト列から delta 更新を読み込む。
         
+        `compression` は delta 更新を運ぶ MSF_COMPRESSION property の値である。0 は
+        非圧縮、1 は gzip であり、gzip 以外の値は `ValueError` になる
+        (draft-ietf-moq-msf-02 §5.5 (Catalog Compression) / §12.1.1)。
         完全カタログの文書を渡した場合は [`Catalog`] を使うよう促す `ValueError` になる。
         """
-    def encode(self, /) -> bytes:
+    def encode(self, /, compression: int = 0) -> bytes:
         """
         delta 更新を JSON バイト列へ書き出す。
         
+        `compression` は delta 更新を運ぶ MSF_COMPRESSION property の値である。0 は
+        非圧縮、1 は gzip である (draft-ietf-moq-msf-02 §12.1.1)。
         書き出す前に draft の MUST を検証する。手組みの不正な値は `ValueError` になる。
         """
     @property
@@ -2034,7 +2065,7 @@ class DeltaUpdate:
         draft のフィールド名を持つ辞書のリストとして返す。操作は配列順に適用される。
         """
     @staticmethod
-    def parse(text: str) -> DeltaUpdate:
+    def parse(text: str, compression: int = 0) -> DeltaUpdate:
         """
         JSON 文字列から delta 更新を読み込む。
         """
@@ -2549,18 +2580,21 @@ class EventTimeline:
         ウォールクロック (ms) を指すエントリを追加する ('t')。
         """
     @staticmethod
-    def decode(data: bytes) -> EventTimeline:
+    def decode(data: bytes, compression: int = 0) -> EventTimeline:
         """
         JSON バイト列からイベントタイムラインを読み込む。
         
-        gzip で圧縮された入力は自動的に展開する。
+        `compression` は payload を運ぶ MSF_COMPRESSION property の値である。1 のときだけ
+        gzip として展開する (draft-ietf-moq-msf-02 §12.1.1 (Compression Signaling))。
         """
-    def encode(self, /, gzip: bool = False) -> bytes:
+    def encode(self, /, compression: int = 0) -> bytes:
         """
         イベントタイムラインを JSON バイト列へ書き出す。
         
         各エントリの `data` は単一の JSON object でなければならない。そうでない
-        場合は `ValueError` になる。`gzip` が真の場合は gzip で圧縮する。
+        場合は `ValueError` になる。`compression` は payload を運ぶ MSF_COMPRESSION property
+        の値であり、1 のときだけ gzip で圧縮する
+        (draft-ietf-moq-msf-02 §8.2 / §12.1.1)。
         """
     @property
     def entries(self, /) -> Any:
@@ -2621,25 +2655,30 @@ class InitData:
     """
     MSF の初期化データエントリ (draft-ietf-moq-msf-02 §5.1.7 (Initialization Data List))。
     
-    [`Catalog::add_init_data`] で登録する。draft が定める `type` は現状 `inline`
-    (Base64 [RFC 4648] で符号化した初期化データ) だけであり、JSON へは常に `inline`
-    として書き出す。この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
+    [`Catalog::add_init_data`] で登録する。`kind` は `inline` (Base64 [RFC 4648] で
+    符号化した初期化データ) / `track-property` / `object-property` のいずれかである
+    (draft-ietf-moq-msf-02 §5.1.7 (Initialization Data List) / draft-ietf-moq-cmsf-01 §3.1)。
+    この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
     """
     def __eq__(self, other: object, /) -> bool: ...
-    def __new__(cls, /, id: str, data: str) -> InitData:
+    def __new__(cls, /, id: str, data: str, kind: str = ...) -> InitData:
         """
         初期化データを組み立てる。
+        
+        `kind` は省略すると `inline` になる。
         """
     def __repr__(self, /) -> str: ...
     @property
     def data(self, /) -> str:
         """
-        Base64 で符号化した初期化データ。
+        初期化データ。`inline` では Base64、`track-property` / `object-property` では
+        `0x` 始まりの 16 進表記の property type である。
         """
     @data.setter
     def data(self, /, value: str) -> None:
         """
-        Base64 で符号化した初期化データ。
+        初期化データ。`inline` では Base64、`track-property` / `object-property` では
+        `0x` 始まりの 16 進表記の property type である。
         """
     @property
     def id(self, /) -> str:
@@ -2650,6 +2689,16 @@ class InitData:
     def id(self, /, value: str) -> None:
         """
         カタログ内で一意な id。
+        """
+    @property
+    def kind(self, /) -> str:
+        """
+        初期化データの種別 (`inline` / `track-property` / `object-property`)。
+        """
+    @kind.setter
+    def kind(self, /, value: str) -> None:
+        """
+        初期化データの種別 (`inline` / `track-property` / `object-property`)。
         """
 
 @final
@@ -3017,7 +3066,7 @@ class LocProperties:
     
     ワイヤフォーマットは `Properties Length (vi64) | Key-Value-Pairs...` である。
     encode は prop_id の昇順にソートし、delta encoding で ID を圧縮する。
-    (draft-ietf-moq-loc-04 §2.3)
+    (draft-ietf-moq-loc-05 §2.3)
     """
     def __eq__(self, other: object, /) -> bool: ...
     def __len__(self, /) -> int: ...
@@ -3031,7 +3080,7 @@ class LocProperties:
         プロパティを 1 件追加する。
         
         偶数 ID は vi64、奇数 ID は長さ付きバイト列で表現する
-        (draft-ietf-moq-loc-04 §2.3)。`value` には `int` または `bytes` を渡す。
+        (draft-ietf-moq-loc-05 §2.3)。`value` には `int` または `bytes` を渡す。
         
         この時点では ID と値の型の対応を検査しない。対応が取れていないプロパティは
         `encode()` が `ValueError` で拒否する。不正な入力を意図的に組み立てて
@@ -3042,14 +3091,14 @@ class LocProperties:
         """
         Audio Config (ID=0x0F): 音声コーデックの設定。
         
-        (draft-ietf-moq-loc-04 §2.3.3.1)
+        (draft-ietf-moq-loc-05 §2.3.3.1)
         """
     @property
     def audio_level(self, /) -> int |None:
         """
         Audio Level (ID=0x0C): RFC 6464 の音声レベル (vi64 の下位 8 bit)。
         
-        (draft-ietf-moq-loc-04 §2.3.3.2)
+        (draft-ietf-moq-loc-05 §2.3.3.2)
         """
     @staticmethod
     def decode(data: bytes) -> tuple[LocProperties, int]:
@@ -3071,7 +3120,7 @@ class LocProperties:
         Timescale (ID=0x08): Timestamp の単位 (1 秒あたりのユニット数)。
         
         代表的な値は 1000000 (マイクロ秒)、48000、90000 である。
-        (draft-ietf-moq-loc-04 §2.3.1.2)
+        (draft-ietf-moq-loc-05 §2.3.1.2)
         """
     @property
     def timestamp(self, /) -> int |None:
@@ -3080,7 +3129,7 @@ class LocProperties:
         
         Timescale が無い場合は Unix エポック以降のマイクロ秒、ある場合は
         Timescale 単位のメディア時刻として解釈する。
-        (draft-ietf-moq-loc-04 §2.3.1.1)
+        (draft-ietf-moq-loc-05 §2.3.1.1)
         """
     def to_dict(self, /) -> dict:
         """
@@ -3091,7 +3140,7 @@ class LocProperties:
         """
         Video Config (ID=0x0D): ビデオコーデックの設定 (extradata)。
         
-        (draft-ietf-moq-loc-04 §2.3.2.1)
+        (draft-ietf-moq-loc-05 §2.3.2.1)
         """
     @property
     def video_frame_marking(self, /) -> bytes |None:
@@ -3099,7 +3148,7 @@ class LocProperties:
         Video Frame Marking (ID=0x09): RFC 9626 のビデオフレームフラグ。
         
         内容は解釈せずバイト列として返す。長さは 1-4 バイトである。
-        (draft-ietf-moq-loc-04 §2.3.2.2)
+        (draft-ietf-moq-loc-05 §2.3.2.2)
         """
 
 @final
@@ -3276,20 +3325,24 @@ class MediaTimeline:
         """
         エントリを末尾に追加する。
         
-        `wallclock_ms` が不明な場合は 0 を渡す。
+        `pts_ms` は負のメディア PTS も表せる。`wallclock_ms` が不明な場合は 0 を渡す。
         """
     @staticmethod
-    def decode(data: bytes) -> MediaTimeline:
+    def decode(data: bytes, compression: int = 0) -> MediaTimeline:
         """
         JSON バイト列からメディアタイムラインを読み込む。
         
-        gzip で圧縮された入力は自動的に展開する。
+        `compression` は payload を運ぶ MSF_COMPRESSION property の値である。1 のときだけ
+        gzip として展開する。0 のときに gzip のバイト列を渡すと `ValueError` になる
+        (draft-ietf-moq-msf-02 §12.1.1 (Compression Signaling))。
         """
-    def encode(self, /, gzip: bool = False) -> bytes:
+    def encode(self, /, compression: int = 0) -> bytes:
         """
         メディアタイムラインを JSON バイト列へ書き出す。
         
-        `gzip` が真の場合は gzip で圧縮する (draft-ietf-moq-msf-02 §7.1)。
+        `compression` は payload を運ぶ MSF_COMPRESSION property の値である。0 は非圧縮、
+        1 は gzip であり、gzip 以外の値は `ValueError` になる
+        (draft-ietf-moq-msf-02 §7.1 / §12.1.1)。
         """
     @property
     def entries(self, /) -> list[tuple[int, int, int, int]]:
@@ -3802,6 +3855,15 @@ class ObjectProperties:
         `list(properties)` も同じ列を返す。
         """
     @property
+    def msf_compression(self, /) -> int |None:
+        """
+        MSF_COMPRESSION (0x78): Object の payload の圧縮方式。
+        
+        値は `moqt.msf.COMPRESSION_NONE` (0) または `moqt.msf.COMPRESSION_GZIP` (1) であり、
+        `moqt.msf` の decode へそのまま渡せる。値 2 以上は未サポートである
+        (draft-ietf-moq-msf-02 §12.1.1 / §12.1.2)。
+        """
+    @property
     def object_delivery_timeout(self, /) -> int |None:
         """
         OBJECT_DELIVERY_TIMEOUT (0x02): Object の配送期限 (ms)。
@@ -3915,8 +3977,7 @@ class Session:
         """
         セッションを閉じる。
         
-        理由はライブラリが 'static な文字列しか受け取らないため、既知の理由だけを
-        そのまま渡し、それ以外は internal error として扱う。
+        `reason` は任意の文字列を渡せる。空文字列も受理する。
         """
     @property
     def control_message_timeout_ms(self, /) -> int |None:
@@ -4122,6 +4183,15 @@ class Session:
         `None` は「アプリケーションエラーコード無し」を表す。状態機械は受理したコードを
         再オープン禁止の記録と一緒に保持する。
         """
+    def recv_session_closed(self, /, code: int, reason: str = "") -> list[Event]:
+        """
+        peer が transport 層でセッションを終了したことを通知する。
+        
+        `peer_closed` イベントを発行してセッションを `closing` にする。transport は既に
+        閉じているため、I/O 層はこのイベントで接続を閉じ直さない。`code` は transport が
+        通知した値のままであり、既知コードとして扱うかは
+        `normalize_session_termination_code` で判定する。
+        """
     def register_local_request_stream(self, /, stream_id: int, request_id: int) -> None:
         """
         自側が開始した request stream を登録する。
@@ -4318,7 +4388,8 @@ class Session:
         自側制御ストリームの SETUP メッセージを返す。
         
         先頭 varint は SETUP メッセージの Type 0x2F00 であり、単方向ストリームの
-        種別を兼ねる。ストリーム種別用の varint を別に前置しない。
+        種別を兼ねる (draft-ietf-moq-transport-23 §6.4.1 / §9.1)。ストリーム種別用の
+        varint を別に前置しない。
         """
     def state(self, /) -> str:
         """
@@ -4383,6 +4454,7 @@ class Template:
     [`Track::template`] に設定する。8 つの値は JSON では 6 要素の配列であり、
     `[start_media_time, delta_media_time, [start_group_id, start_object_id],
     [delta_group_id, delta_object_id], start_wallclock, delta_wallclock]` の順に並ぶ。
+    `start_media_time` と `delta_media_time` は i64 であり、負のメディア PTS を表現できる。
     n 番目のエントリの計算式は群のフィールドから
     [`Template::resolve_entry`] で求める。
     
@@ -4407,12 +4479,12 @@ class Template:
     @property
     def delta_media_time(self, /) -> int:
         """
-        メディア時刻の増分 (ms)。
+        メディア時刻の増分 (ms)。負値を許す。
         """
     @delta_media_time.setter
     def delta_media_time(self, /, value: int) -> None:
         """
-        メディア時刻の増分 (ms)。
+        メディア時刻の増分 (ms)。負値を許す。
         """
     @property
     def delta_object_id(self, /) -> int:
@@ -4440,7 +4512,7 @@ class Template:
         
         draft-ietf-moq-msf-02 §7.4.1 の計算式に従う。4 系列のいずれかが overflow する
         場合は `None` を返す。この仕様は draft 由来であり、将来の改訂で変更される
-        可能性がある。
+        可能性がある。メディア PTS は負値も取り得る。
         """
     @property
     def start_group_id(self, /) -> int:
@@ -4455,12 +4527,12 @@ class Template:
     @property
     def start_media_time(self, /) -> int:
         """
-        開始メディア時刻 (ms)。
+        開始メディア時刻 (ms)。負値を許す。
         """
     @start_media_time.setter
     def start_media_time(self, /, value: int) -> None:
         """
-        開始メディア時刻 (ms)。
+        開始メディア時刻 (ms)。負値を許す。
         """
     @property
     def start_object_id(self, /) -> int:
@@ -4775,6 +4847,26 @@ class Track:
         最大 Group 長 (ms) (draft-ietf-moq-msf-02 §5.2.26 (Maximum Group Duration))。
         """
     @property
+    def max_grp_sap_starting_type(self, /) -> int |None:
+        """
+        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。cmaf でのみ使う。
+        """
+    @max_grp_sap_starting_type.setter
+    def max_grp_sap_starting_type(self, /, value: int |None) -> None:
+        """
+        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。cmaf でのみ使う。
+        """
+    @property
+    def max_obj_sap_starting_type(self, /) -> int |None:
+        """
+        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。cmaf でのみ使う。
+        """
+    @max_obj_sap_starting_type.setter
+    def max_obj_sap_starting_type(self, /, value: int |None) -> None:
+        """
+        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。cmaf でのみ使う。
+        """
+    @property
     def mime_type(self, /) -> str |None:
         """
         MIME タイプ (draft-ietf-moq-msf-02 §5.2.20 (Mimetype))。
@@ -5028,6 +5120,16 @@ class TrackProperties:
         
         ワイヤ上の型番号の昇順ではなく、`add()` で追加した順に返す。
         `list(properties)` も同じ列を返す。
+        """
+    @property
+    def msf_compression(self, /) -> int |None:
+        """
+        MSF_COMPRESSION (0x78): Track の全 Object の payload の圧縮方式。
+        
+        値は `moqt.msf.COMPRESSION_NONE` (0) または `moqt.msf.COMPRESSION_GZIP` (1) であり、
+        `moqt.msf` の decode へそのまま渡せる。track にこの property がある場合、Object 側の
+        MSF_COMPRESSION と併用してはならない
+        (draft-ietf-moq-msf-02 §12.1 (Compression Signaling))。
         """
     @property
     def object_delivery_timeout(self, /) -> int |None:
@@ -5305,6 +5407,16 @@ def is_padding_datagram(data: bytes) -> bool:
     データグラムは stream type を持たないため、先頭の varint で判定する。
     """
 
+def normalize_session_termination_code(code: int) -> int:
+    """
+    transport が通知したセッション終了コードを、既知の Session Termination コードとして
+    扱える値へ正規化する。
+    
+    未知のコード (greasing 値) は `SESSION_INTERNAL_ERROR` になる。peer 起点の終了で
+    transport から受け取った `code` を分類するために使う
+    (draft-ietf-moq-transport-23 §13 (Grease))。
+    """
+
 def parse_fragment_pairs(fragment: str) -> list[tuple[str, str]]:
     """
     fragment を `&` 区切りのパラメータ列へ分解する
@@ -5363,6 +5475,7 @@ def resolve_timeline_template(template: list, n: int) -> tuple[int, int, int, in
     
     `template` は `Catalog.tracks` の `template` 配列である。値が負の整数または
     配列でない場合は `ValueError` になる。計算が overflow する場合は `None` を返す。
+    メディア PTS は i64 であり、負値も取り得る。
     型付きで組み立てた [`Template`] からは [`Template::resolve_entry`] で同じ計算ができる。
     """
 

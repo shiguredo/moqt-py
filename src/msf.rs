@@ -15,10 +15,10 @@ use pyo3::types::{PyBytes, PyDict, PyList};
 
 use shiguredo_moqt::msf::{
     self, MSF_CATALOG_TRACK_NAME, MSF_VERSION, MsfAccessibility, MsfAuthInfo, MsfBuffers,
-    MsfCatalog, MsfCatalogDocument, MsfCloneTrack, MsfDeltaOperation, MsfDeltaUpdate,
-    MsfDependency, MsfEventIndex, MsfEventTimeline, MsfEventTimelineEntry, MsfInitData,
-    MsfInitDataKind, MsfMediaTimeline, MsfMediaTimelineEntry, MsfPackaging, MsfRemoveTrack,
-    MsfTemplate, MsfTrack, TimelineEncodingOptions, uri,
+    MsfCatalog, MsfCatalogDocument, MsfCloneTrack, MsfCompression, MsfDeltaOperation,
+    MsfDeltaUpdate, MsfDependency, MsfEventIndex, MsfEventTimeline, MsfEventTimelineEntry,
+    MsfInitData, MsfInitDataKind, MsfMediaTimeline, MsfMediaTimelineEntry, MsfPackaging,
+    MsfRemoveTrack, MsfTemplate, MsfTrack, uri,
 };
 use shiguredo_moqt::name;
 
@@ -71,7 +71,9 @@ fn json_member(
 
 /// draft-ietf-moq-msf-02 §5.2.4 (Packaging) の packaging 文字列を `MsfPackaging` へ変換する。
 ///
-/// 許容値は `loc` / `mediatimeline` / `eventtimeline` / `moqlog` / `moqmetrics` である。
+/// 許容値は `loc` / `mediatimeline` / `eventtimeline` / `moqlog` / `moqmetrics` /
+/// `catalog` / `cmaf` である。`catalog` は draft-ietf-moq-msf-02 §5.2.4 (Packaging)、
+/// `cmaf` は draft-ietf-moq-cmsf-01 §3.5.1 (CMAF packaging type) が追加した値である。
 /// この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
 fn packaging_from_string(value: &str) -> PyResult<MsfPackaging> {
     match value {
@@ -80,8 +82,10 @@ fn packaging_from_string(value: &str) -> PyResult<MsfPackaging> {
         "eventtimeline" => Ok(MsfPackaging::EventTimeline),
         "moqlog" => Ok(MsfPackaging::MoqLog),
         "moqmetrics" => Ok(MsfPackaging::MoqMetrics),
+        "catalog" => Ok(MsfPackaging::Catalog),
+        "cmaf" => Ok(MsfPackaging::Cmaf),
         other => Err(PyValueError::new_err(format!(
-            "unknown MSF packaging '{other}': expected one of loc / mediatimeline / eventtimeline / moqlog / moqmetrics"
+            "unknown MSF packaging '{other}': expected one of loc / mediatimeline / eventtimeline / moqlog / moqmetrics / catalog / cmaf"
         ))),
     }
 }
@@ -110,6 +114,14 @@ fn format_bool(value: bool) -> String {
     }
 }
 
+/// MSF_COMPRESSION property の値を `MsfCompression` へ変換する。
+///
+/// 0 は非圧縮、1 は gzip である。2 以上は未サポートであり `ValueError` になる
+/// (draft-ietf-moq-msf-02 §12.1.1 (Compression Signaling) / §12.1.2)。
+fn compression_from_value(value: u64) -> PyResult<MsfCompression> {
+    MsfCompression::try_from(value).map_err(codec_error)
+}
+
 /// MSF カタログ。
 ///
 /// draft-ietf-moq-msf-02 §5 (Catalog) の完全カタログである。delta 更新は
@@ -134,11 +146,17 @@ impl Catalog {
 
     /// JSON バイト列からカタログを読み込む。
     ///
+    /// `compression` はカタログを運ぶ MSF_COMPRESSION property の値である。0 は非圧縮、
+    /// 1 は gzip であり、gzip 以外の値は `ValueError` になる。gzip の magic byte による
+    /// 自動判定は行わない (draft-ietf-moq-msf-02 §5.5 (Catalog Compression) / §12.1.1)。
     /// draft の MUST に違反する文書は `ValueError` になる。delta 更新の文書を
     /// 渡した場合は [`DeltaUpdate`] を使うよう促す `ValueError` になる。
     #[staticmethod]
-    fn decode(data: &[u8]) -> PyResult<Self> {
-        match MsfCatalogDocument::decode(data).map_err(codec_error)? {
+    #[pyo3(signature = (data, compression=0))]
+    fn decode(data: &[u8], compression: u64) -> PyResult<Self> {
+        match MsfCatalogDocument::decode(data, compression_from_value(compression)?)
+            .map_err(codec_error)?
+        {
             MsfCatalogDocument::Full(catalog) => Ok(Self { inner: catalog }),
             MsfCatalogDocument::Delta(_) => Err(PyValueError::new_err(
                 "the document is a delta update; read it with DeltaUpdate and apply it with Catalog.apply_delta",
@@ -148,16 +166,23 @@ impl Catalog {
 
     /// JSON 文字列からカタログを読み込む。
     #[staticmethod]
-    fn parse(text: &str) -> PyResult<Self> {
-        Self::decode(text.as_bytes())
+    #[pyo3(signature = (text, compression=0))]
+    fn parse(text: &str, compression: u64) -> PyResult<Self> {
+        Self::decode(text.as_bytes(), compression)
     }
 
     /// カタログを JSON バイト列へ書き出す。
     ///
+    /// `compression` はカタログを運ぶ MSF_COMPRESSION property の値である。0 は非圧縮、
+    /// 1 は gzip である。gzip 以外の値は `ValueError` になる
+    /// (draft-ietf-moq-msf-02 §5.5 (Catalog Compression) / §12.1.1)。
     /// 書き出す前に draft の MUST を検証する。手組みの不正な値は `ValueError` になる。
-    fn encode<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+    #[pyo3(signature = (compression=0))]
+    fn encode<'py>(&self, py: Python<'py>, compression: u64) -> PyResult<Bound<'py, PyBytes>> {
         let document = MsfCatalogDocument::Full(self.inner.clone());
-        let data = document.encode().map_err(codec_error)?;
+        let data = document
+            .encode(compression_from_value(compression)?)
+            .map_err(codec_error)?;
         Ok(PyBytes::new(py, &data))
     }
 
@@ -169,16 +194,24 @@ impl Catalog {
     /// 操作は配列順に適用される。適用は原子的であり、途中で失敗した場合は
     /// `ValueError` を送出してこのカタログを呼び出し前の状態に保つ
     /// (draft-ietf-moq-msf-02 §5.1.6)。
-    #[pyo3(signature = (text, namespace = None))]
-    fn apply_delta(&mut self, text: &str, namespace: Option<&str>) -> PyResult<()> {
-        let delta = match MsfCatalogDocument::decode(text.as_bytes()).map_err(codec_error)? {
-            MsfCatalogDocument::Delta(delta) => delta,
-            MsfCatalogDocument::Full(_) => {
-                return Err(PyValueError::new_err(
-                    "expected a delta update document, got a full catalog",
-                ));
-            }
-        };
+    #[pyo3(signature = (text, namespace = None, compression = 0))]
+    fn apply_delta(
+        &mut self,
+        text: &str,
+        namespace: Option<&str>,
+        compression: u64,
+    ) -> PyResult<()> {
+        let delta =
+            match MsfCatalogDocument::decode(text.as_bytes(), compression_from_value(compression)?)
+                .map_err(codec_error)?
+            {
+                MsfCatalogDocument::Delta(delta) => delta,
+                MsfCatalogDocument::Full(_) => {
+                    return Err(PyValueError::new_err(
+                        "expected a delta update document, got a full catalog",
+                    ));
+                }
+            };
         // `namespace` は MSF の namespace 文字列 (`/` 区切り) であり、
         // MOQT の Track Namespace へ変換してから渡す
         // (draft-ietf-moq-msf-02 §5.1.6 (Delta update) / §5.2.2 (Track namespace))。
@@ -239,7 +272,7 @@ impl Catalog {
     /// トラックの `init_ref` が指す id をここで登録する。登録の無い id を指す
     /// `init_ref` は encode 時に `ValueError` になる。
     fn add_init_data(&mut self, init_data: &Bound<'_, InitData>) -> PyResult<()> {
-        let init_data = init_data.borrow().to_inner();
+        let init_data = init_data.borrow().to_inner()?;
         self.inner.init_data_list.push(init_data);
         Ok(())
     }
@@ -323,7 +356,7 @@ impl Catalog {
     /// カタログを JSON 文字列へ書き出す。
     fn to_json(&self) -> PyResult<String> {
         let document = MsfCatalogDocument::Full(self.inner.clone());
-        let data = document.encode().map_err(codec_error)?;
+        let data = document.encode(MsfCompression::None).map_err(codec_error)?;
         String::from_utf8(data).map_err(|_| PyValueError::new_err("MSF catalog is not valid UTF-8"))
     }
 }
@@ -359,10 +392,16 @@ impl DeltaUpdate {
 
     /// JSON バイト列から delta 更新を読み込む。
     ///
+    /// `compression` は delta 更新を運ぶ MSF_COMPRESSION property の値である。0 は
+    /// 非圧縮、1 は gzip であり、gzip 以外の値は `ValueError` になる
+    /// (draft-ietf-moq-msf-02 §5.5 (Catalog Compression) / §12.1.1)。
     /// 完全カタログの文書を渡した場合は [`Catalog`] を使うよう促す `ValueError` になる。
     #[staticmethod]
-    fn decode(data: &[u8]) -> PyResult<Self> {
-        match MsfCatalogDocument::decode(data).map_err(codec_error)? {
+    #[pyo3(signature = (data, compression=0))]
+    fn decode(data: &[u8], compression: u64) -> PyResult<Self> {
+        match MsfCatalogDocument::decode(data, compression_from_value(compression)?)
+            .map_err(codec_error)?
+        {
             MsfCatalogDocument::Delta(delta) => Ok(Self { inner: delta }),
             MsfCatalogDocument::Full(_) => Err(PyValueError::new_err(
                 "the document is a full catalog; read it with Catalog",
@@ -372,16 +411,22 @@ impl DeltaUpdate {
 
     /// JSON 文字列から delta 更新を読み込む。
     #[staticmethod]
-    fn parse(text: &str) -> PyResult<Self> {
-        Self::decode(text.as_bytes())
+    #[pyo3(signature = (text, compression=0))]
+    fn parse(text: &str, compression: u64) -> PyResult<Self> {
+        Self::decode(text.as_bytes(), compression)
     }
 
     /// delta 更新を JSON バイト列へ書き出す。
     ///
+    /// `compression` は delta 更新を運ぶ MSF_COMPRESSION property の値である。0 は
+    /// 非圧縮、1 は gzip である (draft-ietf-moq-msf-02 §12.1.1)。
     /// 書き出す前に draft の MUST を検証する。手組みの不正な値は `ValueError` になる。
-    fn encode<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+    #[pyo3(signature = (compression=0))]
+    fn encode<'py>(&self, py: Python<'py>, compression: u64) -> PyResult<Bound<'py, PyBytes>> {
         let document = MsfCatalogDocument::Delta(self.inner.clone());
-        let data = document.encode().map_err(codec_error)?;
+        let data = document
+            .encode(compression_from_value(compression)?)
+            .map_err(codec_error)?;
         Ok(PyBytes::new(py, &data))
     }
 
@@ -448,7 +493,7 @@ impl DeltaUpdate {
     #[getter]
     fn operations(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let document = MsfCatalogDocument::Delta(self.inner.clone());
-        let data = document.encode().map_err(codec_error)?;
+        let data = document.encode(MsfCompression::None).map_err(codec_error)?;
         json_to_python(py, &data)
     }
 
@@ -523,16 +568,17 @@ impl Buffers {
 /// [`Track::template`] に設定する。8 つの値は JSON では 6 要素の配列であり、
 /// `[start_media_time, delta_media_time, [start_group_id, start_object_id],
 /// [delta_group_id, delta_object_id], start_wallclock, delta_wallclock]` の順に並ぶ。
+/// `start_media_time` と `delta_media_time` は i64 であり、負のメディア PTS を表現できる。
 /// n 番目のエントリの計算式は群のフィールドから
 /// [`Template::resolve_entry`] で求める。
 ///
 /// この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
 #[pyclass(name = "Template", get_all, set_all)]
 pub(crate) struct Template {
-    /// 開始メディア時刻 (ms)。
-    pub start_media_time: u64,
-    /// メディア時刻の増分 (ms)。
-    pub delta_media_time: u64,
+    /// 開始メディア時刻 (ms)。負値を許す。
+    pub start_media_time: i64,
+    /// メディア時刻の増分 (ms)。負値を許す。
+    pub delta_media_time: i64,
     /// 開始 Group ID。
     pub start_group_id: u64,
     /// 開始 Object ID。
@@ -582,8 +628,8 @@ impl Template {
         reason = "draft が定める 8 つの値がすべて必須であり、まとめる単位がない"
     )]
     fn new(
-        start_media_time: u64,
-        delta_media_time: u64,
+        start_media_time: i64,
+        delta_media_time: i64,
         start_group_id: u64,
         start_object_id: u64,
         delta_group_id: u64,
@@ -607,8 +653,8 @@ impl Template {
     ///
     /// draft-ietf-moq-msf-02 §7.4.1 の計算式に従う。4 系列のいずれかが overflow する
     /// 場合は `None` を返す。この仕様は draft 由来であり、将来の改訂で変更される
-    /// 可能性がある。
-    fn resolve_entry(&self, n: u64) -> Option<(u64, u64, u64, u64)> {
+    /// 可能性がある。メディア PTS は負値も取り得る。
+    fn resolve_entry(&self, n: u64) -> Option<(i64, u64, u64, u64)> {
         self.to_inner().resolve_entry(n).map(|entry| {
             (
                 entry.pts_ms,
@@ -730,34 +776,56 @@ impl Accessibility {
 
 /// MSF の初期化データエントリ (draft-ietf-moq-msf-02 §5.1.7 (Initialization Data List))。
 ///
-/// [`Catalog::add_init_data`] で登録する。draft が定める `type` は現状 `inline`
-/// (Base64 [RFC 4648] で符号化した初期化データ) だけであり、JSON へは常に `inline`
-/// として書き出す。この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
+/// [`Catalog::add_init_data`] で登録する。`kind` は `inline` (Base64 [RFC 4648] で
+/// 符号化した初期化データ) / `track-property` / `object-property` のいずれかである
+/// (draft-ietf-moq-msf-02 §5.1.7 (Initialization Data List) / draft-ietf-moq-cmsf-01 §3.1)。
+/// この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
 #[pyclass(name = "InitData", get_all, set_all)]
 pub(crate) struct InitData {
     /// カタログ内で一意な id。
     pub id: String,
-    /// Base64 で符号化した初期化データ。
+    /// 初期化データの種別 (`inline` / `track-property` / `object-property`)。
+    pub kind: String,
+    /// 初期化データ。`inline` では Base64、`track-property` / `object-property` では
+    /// `0x` 始まりの 16 進表記の property type である。
     pub data: String,
 }
 
 impl InitData {
     /// `MsfInitData` へ変換する。
-    fn to_inner(&self) -> MsfInitData {
-        MsfInitData {
+    fn to_inner(&self) -> PyResult<MsfInitData> {
+        Ok(MsfInitData {
             id: self.id.clone(),
-            kind: MsfInitDataKind::Inline,
+            kind: init_data_kind_from_string(&self.kind)?,
             data: self.data.clone(),
-        }
+        })
+    }
+}
+
+/// 初期化データの種別を `MsfInitDataKind` へ変換する。
+///
+/// draft-ietf-moq-msf-02 §5.1.7 (Initialization Data List) の `type` の値であり、
+/// `inline` / `track-property` / `object-property` を受け付ける。
+fn init_data_kind_from_string(value: &str) -> PyResult<MsfInitDataKind> {
+    match value {
+        "inline" => Ok(MsfInitDataKind::Inline),
+        "track-property" => Ok(MsfInitDataKind::TrackProperty),
+        "object-property" => Ok(MsfInitDataKind::ObjectProperty),
+        other => Err(PyValueError::new_err(format!(
+            "unknown MSF initData type '{other}': expected one of inline / track-property / object-property"
+        ))),
     }
 }
 
 #[pymethods]
 impl InitData {
     /// 初期化データを組み立てる。
+    ///
+    /// `kind` は省略すると `inline` になる。
     #[new]
-    fn new(id: String, data: String) -> Self {
-        Self { id, data }
+    #[pyo3(signature = (id, data, kind = "inline".to_string()))]
+    fn new(id: String, data: String, kind: String) -> Self {
+        Self { id, kind, data }
     }
 
     fn __repr__(&self) -> String {
@@ -768,7 +836,7 @@ impl InitData {
         match other.cast::<InitData>() {
             Ok(other) => {
                 let other = other.borrow();
-                self.id == other.id && self.data == other.data
+                self.id == other.id && self.kind == other.kind && self.data == other.data
             }
             Err(_) => false,
         }
@@ -935,6 +1003,10 @@ pub(crate) struct Track {
     pub auth_info: Option<Vec<Py<AuthInfo>>>,
     /// accessibility 記述子 (draft-ietf-moq-msf-02 §5.2.44 (Accessibility))。
     pub accessibility: Vec<Py<Accessibility>>,
+    /// Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。cmaf でのみ使う。
+    pub max_grp_sap_starting_type: Option<u64>,
+    /// Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。cmaf でのみ使う。
+    pub max_obj_sap_starting_type: Option<u64>,
 }
 
 impl Track {
@@ -983,6 +1055,8 @@ impl Track {
             track_base_key: None,
             auth_info: None,
             accessibility: Vec::new(),
+            max_grp_sap_starting_type: None,
+            max_obj_sap_starting_type: None,
         }
     }
 
@@ -1051,6 +1125,8 @@ impl Track {
                 .iter()
                 .map(|descriptor| descriptor.borrow(py).to_inner())
                 .collect(),
+            max_grp_sap_starting_type: self.max_grp_sap_starting_type,
+            max_obj_sap_starting_type: self.max_obj_sap_starting_type,
         })
     }
 }
@@ -1191,6 +1267,10 @@ pub(crate) struct CloneTrack {
     pub auth_info: Option<Vec<Py<AuthInfo>>>,
     /// accessibility 記述子 (draft-ietf-moq-msf-02 §5.2.44 (Accessibility))。
     pub accessibility: Option<Vec<Py<Accessibility>>>,
+    /// Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。cmaf でのみ使う。
+    pub max_grp_sap_starting_type: Option<u64>,
+    /// Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。cmaf でのみ使う。
+    pub max_obj_sap_starting_type: Option<u64>,
 }
 
 impl CloneTrack {
@@ -1241,6 +1321,8 @@ impl CloneTrack {
             track_base_key: None,
             auth_info: None,
             accessibility: None,
+            max_grp_sap_starting_type: None,
+            max_obj_sap_starting_type: None,
         }
     }
 
@@ -1314,6 +1396,8 @@ impl CloneTrack {
                     .map(|descriptor| descriptor.borrow(py).to_inner())
                     .collect()
             }),
+            max_grp_sap_starting_type: self.max_grp_sap_starting_type,
+            max_obj_sap_starting_type: self.max_obj_sap_starting_type,
         })
     }
 }
@@ -1371,8 +1455,8 @@ impl MediaTimeline {
 
     /// エントリを末尾に追加する。
     ///
-    /// `wallclock_ms` が不明な場合は 0 を渡す。
-    fn add(&mut self, pts_ms: u64, group_id: u64, object_id: u64, wallclock_ms: u64) {
+    /// `pts_ms` は負のメディア PTS も表せる。`wallclock_ms` が不明な場合は 0 を渡す。
+    fn add(&mut self, pts_ms: i64, group_id: u64, object_id: u64, wallclock_ms: u64) {
         self.inner.0.push(MsfMediaTimelineEntry {
             pts_ms,
             group_id,
@@ -1383,7 +1467,7 @@ impl MediaTimeline {
 
     /// エントリ列を `(pts_ms, group_id, object_id, wallclock_ms)` のリストとして返す。
     #[getter]
-    fn entries(&self) -> Vec<(u64, u64, u64, u64)> {
+    fn entries(&self) -> Vec<(i64, u64, u64, u64)> {
         self.inner
             .0
             .iter()
@@ -1400,20 +1484,26 @@ impl MediaTimeline {
 
     /// メディアタイムラインを JSON バイト列へ書き出す。
     ///
-    /// `gzip` が真の場合は gzip で圧縮する (draft-ietf-moq-msf-02 §7.1)。
-    #[pyo3(signature = (gzip = false))]
-    fn encode<'py>(&self, py: Python<'py>, gzip: bool) -> PyResult<Bound<'py, PyBytes>> {
-        let data = msf::encode_media_timeline(&self.inner, TimelineEncodingOptions { gzip })
+    /// `compression` は payload を運ぶ MSF_COMPRESSION property の値である。0 は非圧縮、
+    /// 1 は gzip であり、gzip 以外の値は `ValueError` になる
+    /// (draft-ietf-moq-msf-02 §7.1 / §12.1.1)。
+    #[pyo3(signature = (compression = 0))]
+    fn encode<'py>(&self, py: Python<'py>, compression: u64) -> PyResult<Bound<'py, PyBytes>> {
+        let data = msf::encode_media_timeline(&self.inner, compression_from_value(compression)?)
             .map_err(codec_error)?;
         Ok(PyBytes::new(py, &data))
     }
 
     /// JSON バイト列からメディアタイムラインを読み込む。
     ///
-    /// gzip で圧縮された入力は自動的に展開する。
+    /// `compression` は payload を運ぶ MSF_COMPRESSION property の値である。1 のときだけ
+    /// gzip として展開する。0 のときに gzip のバイト列を渡すと `ValueError` になる
+    /// (draft-ietf-moq-msf-02 §12.1.1 (Compression Signaling))。
     #[staticmethod]
-    fn decode(data: &[u8]) -> PyResult<Self> {
-        let inner = msf::decode_media_timeline(data).map_err(codec_error)?;
+    #[pyo3(signature = (data, compression = 0))]
+    fn decode(data: &[u8], compression: u64) -> PyResult<Self> {
+        let inner = msf::decode_media_timeline(data, compression_from_value(compression)?)
+            .map_err(codec_error)?;
         Ok(Self { inner })
     }
 
@@ -1462,7 +1552,7 @@ impl EventTimeline {
     }
 
     /// メディア PTS (ms) を指すエントリを追加する ('m')。
-    fn add_media_pts(&mut self, pts_ms: u64, data: &str) {
+    fn add_media_pts(&mut self, pts_ms: i64, data: &str) {
         self.push(MsfEventIndex::MediaPtsMs(pts_ms), data);
     }
 
@@ -1476,20 +1566,25 @@ impl EventTimeline {
     /// イベントタイムラインを JSON バイト列へ書き出す。
     ///
     /// 各エントリの `data` は単一の JSON object でなければならない。そうでない
-    /// 場合は `ValueError` になる。`gzip` が真の場合は gzip で圧縮する。
-    #[pyo3(signature = (gzip = false))]
-    fn encode<'py>(&self, py: Python<'py>, gzip: bool) -> PyResult<Bound<'py, PyBytes>> {
-        let data = msf::encode_event_timeline(&self.inner, TimelineEncodingOptions { gzip })
+    /// 場合は `ValueError` になる。`compression` は payload を運ぶ MSF_COMPRESSION property
+    /// の値であり、1 のときだけ gzip で圧縮する
+    /// (draft-ietf-moq-msf-02 §8.2 / §12.1.1)。
+    #[pyo3(signature = (compression = 0))]
+    fn encode<'py>(&self, py: Python<'py>, compression: u64) -> PyResult<Bound<'py, PyBytes>> {
+        let data = msf::encode_event_timeline(&self.inner, compression_from_value(compression)?)
             .map_err(codec_error)?;
         Ok(PyBytes::new(py, &data))
     }
 
     /// JSON バイト列からイベントタイムラインを読み込む。
     ///
-    /// gzip で圧縮された入力は自動的に展開する。
+    /// `compression` は payload を運ぶ MSF_COMPRESSION property の値である。1 のときだけ
+    /// gzip として展開する (draft-ietf-moq-msf-02 §12.1.1 (Compression Signaling))。
     #[staticmethod]
-    fn decode(data: &[u8]) -> PyResult<Self> {
-        let inner = msf::decode_event_timeline(data).map_err(codec_error)?;
+    #[pyo3(signature = (data, compression = 0))]
+    fn decode(data: &[u8], compression: u64) -> PyResult<Self> {
+        let inner = msf::decode_event_timeline(data, compression_from_value(compression)?)
+            .map_err(codec_error)?;
         Ok(Self { inner })
     }
 
@@ -1710,12 +1805,13 @@ pub(crate) fn resolve_catalog_variables<'py>(
 ///
 /// `template` は `Catalog.tracks` の `template` 配列である。値が負の整数または
 /// 配列でない場合は `ValueError` になる。計算が overflow する場合は `None` を返す。
+/// メディア PTS は i64 であり、負値も取り得る。
 /// 型付きで組み立てた [`Template`] からは [`Template::resolve_entry`] で同じ計算ができる。
 #[pyfunction]
 pub(crate) fn resolve_timeline_template(
     template: &Bound<'_, PyList>,
     n: u64,
-) -> PyResult<Option<(u64, u64, u64, u64)>> {
+) -> PyResult<Option<(i64, u64, u64, u64)>> {
     let template = msf_template_from_python(template)?;
     Ok(template.resolve_entry(n).map(|entry| {
         (
@@ -1858,5 +1954,8 @@ pub(crate) fn register_constants(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "MSF_CATALOG_TRACK_NAME",
         PyBytes::new(module.py(), MSF_CATALOG_TRACK_NAME),
     )?;
+    // MSF_COMPRESSION property の値 (draft-ietf-moq-msf-02 §12.1.2 (Table 14))
+    module.add("COMPRESSION_NONE", MsfCompression::None.value())?;
+    module.add("COMPRESSION_GZIP", MsfCompression::Gzip.value())?;
     Ok(())
 }

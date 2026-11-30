@@ -77,11 +77,19 @@ catalog.apply_delta(
     '{"deltaUpdate":[{"op":"remove","tracks":[{"name":"video"}]}],"generatedAt":1234}'
 )
 print(catalog.encode())
+
+# タイムラインの圧縮方式は MSF_COMPRESSION property の値で指定する。
+# decode 側は magic byte による自動判定をしない
+timeline = msf.MediaTimeline()
+timeline.add(1000, 1, 2, 0)
+encoded = timeline.encode(compression=msf.COMPRESSION_GZIP)
+print(msf.MediaTimeline.decode(encoded, compression=msf.COMPRESSION_GZIP).entries)
 ```
 
 Track 識別子 (`namespace--track`) の相互変換 (`parse_name` / `serialize_name`)、
-メディアタイムラインとイベントタイムライン、JSON 文字列を経由しないカタログの組み立てにも
-対応する。詳細は [SKILL.md](../skills/moqt-py/SKILL.md) を参照。
+メディアタイムラインとイベントタイムライン、JSON 文字列を経由しないカタログの組み立て、
+MSF_COMPRESSION による gzip 圧縮にも対応する。メディア PTS は i64 であり負値を扱える。
+詳細は [SKILL.md](../skills/moqt-py/SKILL.md) を参照。
 
 ## moqt.c4m
 

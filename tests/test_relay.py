@@ -4,7 +4,7 @@
 repository secrets の `TEST_MOQT_URI` を環境変数として渡す。
 
 relay を挟んだ publisher と subscriber の相互接続を確認する。映像と音声は実コーデックで
-符号化せず、LOC (draft-ietf-moq-loc-04) のプロパティを付けた固定のダミーペイロードを
+符号化せず、LOC (draft-ietf-moq-loc-05) のプロパティを付けた固定のダミーペイロードを
 使う。確認するのは relay を経由した object の配送、購読側で参照できる LOC プロパティと
 MSF カタログ、複数 Track の同時購読、複数 Group と End of Group、PUBLISH_DONE、
 PAUSED による停止と再開、Group 範囲を指定した FETCH である。
@@ -71,7 +71,7 @@ DUMMY_AUDIO_DATAGRAMS = tuple(bytes([0xF8, 0xFF, index]) for index in range(5))
 # relay が object を分割・結合せずに運ぶことを確認するための 32 KiB の固定バイト列。
 LARGE_OBJECT_PAYLOAD = bytes(range(256)) * 128
 
-# LOC の Timescale に使う値 (draft-ietf-moq-loc-04 §2.3.1.2)。映像は 90 kHz、
+# LOC の Timescale に使う値 (draft-ietf-moq-loc-05 §2.3.1.2)。映像は 90 kHz、
 # 音声は 48 kHz のメディア時刻を使う。
 VIDEO_TIMESCALE = 90000
 AUDIO_TIMESCALE = 48000
@@ -103,7 +103,7 @@ def _audio_properties(timestamp: int) -> bytes:
     """ダミー音声サンプルの LOC プロパティを作る。
 
     Audio Level (RFC 6464) は vi64 の下位 8 bit に音声レベルを置く
-    (draft-ietf-moq-loc-04 §2.3.3.2)。
+    (draft-ietf-moq-loc-05 §2.3.3.2)。
     """
     properties = loc.Properties()
     properties.add(loc.TIMESTAMP, timestamp)
@@ -183,7 +183,7 @@ async def test_relay_delivers_dummy_video() -> None:
 
     keyframe と後続フレームの 2 件を送り、Group ID / Object ID / ペイロードが保たれる
     ことと、購読側で LOC の TIMESTAMP / TIMESCALE / VIDEO_FRAME_MARKING が参照できる
-    ことを確認する (draft-ietf-moq-loc-04 §2.3.1 / §2.3.2)。
+    ことを確認する (draft-ietf-moq-loc-05 §2.3.1 / §2.3.2)。
     """
     async with _relay_clients() as (publisher, subscriber):
         publication, subscription = await _publish_and_subscribe(
@@ -222,7 +222,7 @@ async def test_relay_delivers_dummy_audio() -> None:
 
     2 件のサンプルを送り、Group ID / Object ID / ペイロードが保たれることと、購読側で
     LOC の TIMESTAMP / TIMESCALE / AUDIO_LEVEL が参照できることを確認する
-    (draft-ietf-moq-loc-04 §2.3.1 / §2.3.3)。
+    (draft-ietf-moq-loc-05 §2.3.1 / §2.3.3)。
     """
     async with _relay_clients() as (publisher, subscriber):
         publication, subscription = await _publish_and_subscribe(

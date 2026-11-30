@@ -1,9 +1,9 @@
 //! LOC (Low Overhead Media Container) のプロパティ codec (`moqt.loc`)。
 //!
-//! draft-ietf-moq-loc-04 の LOC Properties を Python から encode / decode する。
+//! draft-ietf-moq-loc-05 の LOC Properties を Python から encode / decode する。
 //! この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
 //!
-//! LOC Properties は Public と Private に分類される (draft-ietf-moq-loc-04 §2.2)。
+//! LOC Properties は Public と Private に分類される (draft-ietf-moq-loc-05 §2.2)。
 //! どちらに置くかはアプリケーション層の責務であり、このモジュールは両者を区別せず
 //! プロパティ列の encode / decode だけを提供する。
 
@@ -22,7 +22,7 @@ use crate::errors::codec_error;
 ///
 /// ワイヤフォーマットは `Properties Length (vi64) | Key-Value-Pairs...` である。
 /// encode は prop_id の昇順にソートし、delta encoding で ID を圧縮する。
-/// (draft-ietf-moq-loc-04 §2.3)
+/// (draft-ietf-moq-loc-05 §2.3)
 #[pyclass(name = "LocProperties")]
 pub(crate) struct LocProperties {
     inner: MoqtLocProperties,
@@ -41,7 +41,7 @@ impl LocProperties {
     /// プロパティを 1 件追加する。
     ///
     /// 偶数 ID は vi64、奇数 ID は長さ付きバイト列で表現する
-    /// (draft-ietf-moq-loc-04 §2.3)。`value` には `int` または `bytes` を渡す。
+    /// (draft-ietf-moq-loc-05 §2.3)。`value` には `int` または `bytes` を渡す。
     ///
     /// この時点では ID と値の型の対応を検査しない。対応が取れていないプロパティは
     /// `encode()` が `ValueError` で拒否する。不正な入力を意図的に組み立てて
@@ -100,7 +100,7 @@ impl LocProperties {
     ///
     /// Timescale が無い場合は Unix エポック以降のマイクロ秒、ある場合は
     /// Timescale 単位のメディア時刻として解釈する。
-    /// (draft-ietf-moq-loc-04 §2.3.1.1)
+    /// (draft-ietf-moq-loc-05 §2.3.1.1)
     #[getter]
     fn timestamp(&self) -> Option<u64> {
         self.inner.timestamp()
@@ -109,7 +109,7 @@ impl LocProperties {
     /// Timescale (ID=0x08): Timestamp の単位 (1 秒あたりのユニット数)。
     ///
     /// 代表的な値は 1000000 (マイクロ秒)、48000、90000 である。
-    /// (draft-ietf-moq-loc-04 §2.3.1.2)
+    /// (draft-ietf-moq-loc-05 §2.3.1.2)
     #[getter]
     fn timescale(&self) -> Option<u64> {
         self.inner.timescale()
@@ -118,7 +118,7 @@ impl LocProperties {
     /// Video Frame Marking (ID=0x09): RFC 9626 のビデオフレームフラグ。
     ///
     /// 内容は解釈せずバイト列として返す。長さは 1-4 バイトである。
-    /// (draft-ietf-moq-loc-04 §2.3.2.2)
+    /// (draft-ietf-moq-loc-05 §2.3.2.2)
     #[getter]
     fn video_frame_marking<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
         self.inner
@@ -128,7 +128,7 @@ impl LocProperties {
 
     /// Audio Level (ID=0x0C): RFC 6464 の音声レベル (vi64 の下位 8 bit)。
     ///
-    /// (draft-ietf-moq-loc-04 §2.3.3.2)
+    /// (draft-ietf-moq-loc-05 §2.3.3.2)
     #[getter]
     fn audio_level(&self) -> Option<u64> {
         self.inner.audio_level()
@@ -136,7 +136,7 @@ impl LocProperties {
 
     /// Video Config (ID=0x0D): ビデオコーデックの設定 (extradata)。
     ///
-    /// (draft-ietf-moq-loc-04 §2.3.2.1)
+    /// (draft-ietf-moq-loc-05 §2.3.2.1)
     #[getter]
     fn video_config<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
         self.inner.video_config().map(|v| PyBytes::new(py, v))
@@ -144,7 +144,7 @@ impl LocProperties {
 
     /// Audio Config (ID=0x0F): 音声コーデックの設定。
     ///
-    /// (draft-ietf-moq-loc-04 §2.3.3.1)
+    /// (draft-ietf-moq-loc-05 §2.3.3.1)
     #[getter]
     fn audio_config<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
         self.inner.audio_config().map(|v| PyBytes::new(py, v))
@@ -177,7 +177,7 @@ fn sorted_by_id(properties: &MoqtLocProperties) -> Vec<LocProperty> {
 
 /// LOC プロパティ ID をモジュール定数として登録する。
 pub(crate) fn register_constants(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    // draft-ietf-moq-loc-04 §2.3
+    // draft-ietf-moq-loc-05 §2.3
     module.add("LOC_PROP_TIMESTAMP", PROP_TIMESTAMP)?;
     module.add("LOC_PROP_TIMESCALE", PROP_TIMESCALE)?;
     module.add("LOC_PROP_VIDEO_FRAME_MARKING", PROP_VIDEO_FRAME_MARKING)?;

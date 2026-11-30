@@ -74,7 +74,7 @@ print(client.established, server.established)
 
 | 分類 | メソッド |
 |---|---|
-| 開始 / 終了 | `start()` / `close(code, reason)` |
+| 開始 / 終了 | `start()` / `close(code, reason)` / `recv_session_closed(code, reason)` |
 | 受信 | `receive_control()` / `receive_control_stream_closed()` / `receive_request_stream()` / `receive_request_stream_closed()` / `receive_data_stream()` / `receive_data_stream_closed()` / `receive_datagram()` / `recv_data_stream_stop_sending()` / `report_mid_object_fin()` / `retry_pending_data_streams()` / `drain_pending_events()` |
 | 送信 | `send_subscribe()` / `send_publish()` / `send_fetch()` / `send_request_ok()` / `send_request_error()` / `send_subscribe_ok()` / `send_fetch_ok()` / `send_publish_done()` / `send_publish_state_notify()` / `send_goaway()` / `send_object_datagram()` / `send_padding_stream()` / `send_padding_datagram()` |
 | ストリーム | `register_local_request_stream()` / `reset_outgoing_data_stream()` / `send_data_stream_closed()` / `send_fetch_header()` / `send_fetch_object()` |
@@ -93,6 +93,8 @@ print(client.established, server.established)
 
 - `MessageParameters`: draft が定める型と意味でパラメータを読み書きする
 - `TrackProperties` / `ObjectProperties`: 偶数型は `int`、奇数型は `bytes` の辞書として扱う
+- `Session.recv_session_closed()` は peer 起点のセッション終了を `peer_closed` イベントとして通知する。自側が決めた終了は `close` イベントになる。transport が通知した終了コードは `normalize_session_termination_code()` で既知コードとして分類できる
+- `Session.close()` の理由は任意の文字列を渡せる
 - `LocationFilter` / `LocationFilterUpdate`: `LOCATION_FILTER` の型付き表現。パラメータの辞書の値としてそのまま渡せる
 
 `Event.parameters` と `Message.parameters` は「型番号をキーにしたエンコード済みバイト列の辞書」を返す。同じ形式の辞書が `Session.send_*` と `moqt.moq` の `parameters` 引数に対する入力であり、受信した辞書をそのまま送信経路へ渡せる。
@@ -156,14 +158,19 @@ delta.add_tracks([msf.Track("audio", "loc", True)])
 delta.clone_tracks([msf.CloneTrack("video-low", "video")])
 built.apply_delta_update(delta)
 
-# タイムラインは gzip 圧縮にも対応する
+# タイムラインは gzip 圧縮にも対応する。圧縮方式は MSF_COMPRESSION property の値で
+# 伝え、decode 側は magic byte による自動判定をしない
 timeline = msf.MediaTimeline()
 timeline.add(1000, 1, 2, 0)
-print(msf.MediaTimeline.decode(timeline.encode(gzip=True)).entries)
+encoded = timeline.encode(compression=msf.COMPRESSION_GZIP)
+print(msf.MediaTimeline.decode(encoded, compression=msf.COMPRESSION_GZIP).entries)
 ```
 
 - 型: `Catalog` / `Track` / `CloneTrack` / `RemoveTrack` / `DeltaUpdate` / `MediaTimeline` / `EventTimeline` / `Uri` / `Template` / `InitData` / `Buffers` / `Accessibility` / `AuthInfo`
-- 定数: `MSF_VERSION` / `CATALOG_TRACK_NAME` (カタログは `catalog` という Track 名で配信する)
+- 定数: `MSF_VERSION` / `CATALOG_TRACK_NAME` (カタログは `catalog` という Track 名で配信する) / `COMPRESSION_NONE` / `COMPRESSION_GZIP` (MSF_COMPRESSION property の値)
+- カタログとタイムラインの encode / decode は `compression` 引数を取る。値は MSF_COMPRESSION property の値 (`COMPRESSION_NONE` または `COMPRESSION_GZIP`) であり、gzip の magic byte による自動判定は行わない
+- メディア PTS は i64 であり、負値を扱える
+- `Track` と `CloneTrack` は CMSF-01 の SAP type (`max_grp_sap_starting_type` / `max_obj_sap_starting_type`) を持ち、`packaging` は `catalog` と `cmaf` も扱える
 - Track 識別子 (`namespace--track`) の相互変換: `parse_name()` / `serialize_name()`、構成要素は `parse_namespace()` / `serialize_namespace()` / `parse_track_name()` / `serialize_track_name()`。`moqt.c4m.AuthorizationContext` が要求する `tns` / `tn` はこの表現である
 - そのほか `parse_msf_fragment()` / `parse_fragment_pairs()` / `resolve_catalog_variables()` / `resolve_timeline_template()`
 
@@ -452,7 +459,7 @@ asyncio.run(main())
 ## 仕様参照
 
 - MOQT: draft-ietf-moq-transport-23
-- LOC: draft-ietf-moq-loc-04
+- LOC: draft-ietf-moq-loc-05
 - MSF: draft-ietf-moq-msf-02
 - C4M: draft-ietf-moq-c4m-02
 - CBOR / COSE / CWT: RFC 8949 / RFC 9052 / RFC 8392

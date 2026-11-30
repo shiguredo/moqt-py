@@ -38,6 +38,7 @@ from moqt._native import (
     decode_varint_prefix,
     encode_varint,
     is_padding_datagram,
+    normalize_session_termination_code,
     setup_stream_type,
 )
 
@@ -283,6 +284,9 @@ PROP_DEFAULT_PUBLISHER_GROUP_ORDER: int = _native.PROP_DEFAULT_PUBLISHER_GROUP_O
 PROP_DYNAMIC_GROUPS: int = _native.PROP_DYNAMIC_GROUPS
 """Group が動的に決まるか (§10.6)。"""
 
+PROP_MSF_COMPRESSION: int = _native.PROP_MSF_COMPRESSION
+"""payload の圧縮方式 (draft-ietf-moq-msf-02 §12.1.1 / §12.1.2)。"""
+
 MANDATORY_TRACK_PROPERTY_MIN: int = _native.MANDATORY_TRACK_PROPERTY_MIN
 """必須の Track Property の型番号の下限 (§3.6)。"""
 
@@ -354,6 +358,7 @@ __all__ = [
     "PROP_DYNAMIC_GROUPS",
     "PROP_IMMUTABLE_PROPERTIES",
     "PROP_MAX_CACHE_DURATION",
+    "PROP_MSF_COMPRESSION",
     "PROP_OBJECT_DELIVERY_TIMEOUT",
     "PROP_PRIOR_GROUP_ID_GAP",
     "PROP_PRIOR_OBJECT_ID_GAP",
@@ -458,5 +463,6 @@ __all__ = [
     "generate",
     "is_grease",
     "is_padding_datagram",
+    "normalize_session_termination_code",
     "setup_stream_type",
 ]

@@ -5,14 +5,14 @@ from moqt import loc
 from moqt.loc import Properties
 
 # プロパティ ID の偶奇で値の型が決まる
-# (draft-ietf-moq-loc-04 §2.3)。
+# (draft-ietf-moq-loc-05 §2.3)。
 EVEN_PROPERTY_ID = 0x10
 ODD_PROPERTY_ID = 0x11
 
-# Audio Level の上限 (draft-ietf-moq-loc-04 §2.3.3.2)。
+# Audio Level の上限 (draft-ietf-moq-loc-05 §2.3.3.2)。
 AUDIO_LEVEL_MAX = 255
 
-# Video Frame Marking の長さの範囲 (draft-ietf-moq-loc-04 §2.3.2.2)。
+# Video Frame Marking の長さの範囲 (draft-ietf-moq-loc-05 §2.3.2.2)。
 VIDEO_FRAME_MARKING_MIN_LENGTH = 1
 VIDEO_FRAME_MARKING_MAX_LENGTH = 4
 
@@ -101,7 +101,7 @@ def test_encode_sorts_properties_by_id() -> None:
     追加順にかかわらずプロパティ ID の昇順でエンコードされることを確認する。
 
     delta encoding は差分が常に正であることを前提とするため、encode は
-    ID を昇順に並べ替える (draft-ietf-moq-loc-04 §2.3)。
+    ID を昇順に並べ替える (draft-ietf-moq-loc-05 §2.3)。
     """
     ascending = Properties()
     ascending.add(loc.TIMESCALE, 1000)
@@ -127,7 +127,7 @@ def test_encode_rejects_a_value_whose_type_does_not_match_the_id(
     プロパティ ID の偶奇と値の型が食い違う場合に拒否することを確認する。
 
     偶数 ID は varint、奇数 ID は長さ付きバイト列でなければならない。
-    (draft-ietf-moq-loc-04 §2.3)
+    (draft-ietf-moq-loc-05 §2.3)
     """
     properties = Properties()
     properties.add(prop_id, value)
@@ -167,7 +167,7 @@ def test_encode_rejects_an_audio_level_over_the_8bit_range() -> None:
     """
     Audio Level が 8 bit に収まらない場合に拒否することを確認する。
 
-    draft-ietf-moq-loc-04 §2.3.3.2 の値域は 0x00-0xFF である。
+    draft-ietf-moq-loc-05 §2.3.3.2 の値域は 0x00-0xFF である。
     """
     properties = Properties()
     properties.add(loc.AUDIO_LEVEL, AUDIO_LEVEL_MAX + 1)
@@ -185,7 +185,7 @@ def test_encode_rejects_a_video_frame_marking_length_outside_1_to_4(length: int)
     """
     Video Frame Marking の長さが 1-4 バイトでない場合に拒否することを確認する。
 
-    draft-ietf-moq-loc-04 §2.3.2.2 は "Length: Varies (1-4 bytes)" と定める。
+    draft-ietf-moq-loc-05 §2.3.2.2 は "Length: Varies (1-4 bytes)" と定める。
     """
     properties = Properties()
     properties.add(loc.VIDEO_FRAME_MARKING, b"\x00" * length)
@@ -222,7 +222,7 @@ def test_unknown_properties_are_preserved() -> None:
     既知の ID ではないプロパティもそのまま往復することを確認する。
 
     このモジュールは Public / Private の区別も既知 ID の限定もしない
-    (draft-ietf-moq-loc-04 §2.2)。
+    (draft-ietf-moq-loc-05 §2.2)。
     """
     properties = Properties()
     properties.add(0x22, 7)

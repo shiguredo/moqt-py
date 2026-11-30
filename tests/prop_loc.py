@@ -69,7 +69,7 @@ def prop_audio_level_round_trips(level: int) -> None:
     """
     Audio Level が 8 bit の全域で往復することを確認する。
 
-    値域は 0x00-0xFF である (draft-ietf-moq-loc-04 §2.3.3.2)。
+    値域は 0x00-0xFF である (draft-ietf-moq-loc-05 §2.3.3.2)。
     """
     properties = Properties()
     properties.add(loc.AUDIO_LEVEL, level)
@@ -84,7 +84,7 @@ def prop_video_frame_marking_round_trips(marking: bytes) -> None:
     """
     Video Frame Marking が 1-4 バイトの全域で往復することを確認する。
 
-    (draft-ietf-moq-loc-04 §2.3.2.2)
+    (draft-ietf-moq-loc-05 §2.3.2.2)
     """
     properties = Properties()
     properties.add(loc.VIDEO_FRAME_MARKING, marking)
