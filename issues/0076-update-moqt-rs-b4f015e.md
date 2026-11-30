@@ -1,7 +1,7 @@
 # moqt-rs の develop を b4f015e へ更新し、MSF とセッション終了通知の変更へ追随する
 
 - Created: 2026-11-30
-- Completed:
+- Completed: 2026-11-30
 - Branch: feature/update-moqt-rs-b4f015e
 - Polished:
 
@@ -96,3 +96,38 @@ PTS の i64 化、peer 起点のセッション終了通知が含まれ、moqt-p
     なること
   - `RequestOkReceived` の `track_properties` がイベントに載ること
 - `python/moqt/_native.pyi` がビルドから再生成した内容と一致すること
+
+## 解決方法
+
+`cargo update -p shiguredo_moqt` で `Cargo.lock` の `shiguredo_moqt` を `85d06562` から
+`b4f015ef` へ更新した。moqt-py 側は次のとおり追随させた。
+
+- `ObjectProperties` の走査を `as_slice` に変え、`RequestOkReceived` が運ぶ
+  `track_properties` を使って生バイト列からの復号をやめた
+- Subgroup ID を最初の Object ID で決めるモードで、最初の Object の ID をヘッダ情報へ
+  記録し、2 個目以降の Object にも同じ値を載せるようにした
+- `SessionEvent::PeerClosed` を `peer_closed` イベントとして公開した。I/O 層の
+  `session_closed` コールバックに終了コードと理由を追加し、
+  `Runtime.receive_session_closed` から `CoreSession.recv_session_closed` を呼ぶ。
+  `CloseSession` の `close` では従来どおり transport を閉じ、`peer_closed` では
+  閉じ直さない
+- `CoreSession.close` の理由の固定表を廃止し、任意の理由文字列を渡せるようにした
+- `normalize_session_termination_code` を公開した
+- MSF のカタログ・タイムラインの encode / decode に `compression` 引数 (0 = 非圧縮、
+  1 = gzip) を追加し、gzip の magic byte による自動判定をやめた。`COMPRESSION_NONE` /
+  `COMPRESSION_GZIP`、`PROP_MSF_COMPRESSION`、`TrackProperties.msf_compression` /
+  `ObjectProperties.msf_compression` を追加した
+- メディア PTS を i64 にし、`Track` / `CloneTrack` の SAP type、`InitData` の種別、
+  `catalog` / `cmaf` packaging を扱えるようにした
+- 生成物の `python/moqt/_native.pyi` を再生成した
+- LOC の対応仕様表記を draft-05 に揃えた
+
+`MsfCatalogTracker`、`msf::log`、`msf::metrics` は既存 API の追随ではない独立した
+新機能であるため、今回の対応には含めていない。
+
+### 確認
+
+`uv run pytest` は 680 件すべて通る (TEST_MOQT_URI が要る 13 件は skip)。
+`cargo fmt` / `cargo clippy --all-targets --all-features -- -D warnings` / `cargo test` /
+`ruff` / `ty` / `prek run --all-files` (pre-commit ステージと pre-push ステージ) も通る。
+`python/moqt/_native.pyi` は再生成しても差分が出ないことを確認した。
