@@ -6,9 +6,9 @@ import logging
 from dataclasses import dataclass, field
 from types import TracebackType
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
 
 from moqt import moqt
+from moqt._native import _parse_moqt_target
 from moqt.moq._io import ClientTransport, TransportClosedError
 from moqt.moq._runtime import (
     TICK_INTERVAL,
@@ -53,23 +53,9 @@ class _Target:
 
 
 def _parse_target(url: str) -> _Target:
-    """MOQT の URL を接続先へ分解する。
-
-    MOQT の URI は `moqt://` であり、接続方式とは独立である
-    (draft-ietf-moq-transport-23 §6.1 (MOQT URI Scheme))。path には query を
-    `?` で連結し、path が空の場合は `/` にする (§9.1.2 (PATH))。
-    """
-    parsed = urlsplit(url)
-    if parsed.scheme != "moqt":
-        raise ValueError(f"unsupported URL scheme: {url} (use moqt://)")
-    host = parsed.hostname
-    if not parsed.netloc or host is None:
-        raise ValueError(f"URL requires an authority: {url}")
-    path = parsed.path or "/"
-    if parsed.query:
-        path = f"{path}?{parsed.query}"
-    port = parsed.port if parsed.port is not None else 443
-    return _Target(authority=parsed.netloc, host=host, port=port, path=path)
+    """MOQT の URI を検証し、接続先へ分解する。"""
+    authority, host, port, path = _parse_moqt_target(url)
+    return _Target(authority=authority, host=host, port=port, path=path)
 
 
 def _create_transport(
@@ -342,6 +328,8 @@ class Client:
         `url` は MOQT の URI である (`moqt://host:port/path`)。接続方式は
         `transport` で選び、省略した場合は `Transport.WebTransportOverHTTP3`
         になる (draft-ietf-moq-transport-23 §6.1 (MOQT URI Scheme))。
+        URI の authority、path、query が不正な場合は `ValueError` を送出する。
+        fragment は解釈せず、接続先や SETUP には含めない。
 
         `control_message_timeout` と `data_stream_timeout` は peer の停止を検出する
         期限 (秒) である。省略した場合は期限を設けない。設定すると期限切れで

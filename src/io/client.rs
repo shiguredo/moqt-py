@@ -4,8 +4,9 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use shiguredo_moqt::moqt_uri::{authority_parts, parse_url};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::io::bridge::{AsyncioBridge, Completion, runtime, spawn_event_pump, spawn_reply};
@@ -15,6 +16,22 @@ use crate::io::qmux;
 use crate::io::quic::{self, COMMAND_CHANNEL_CAPACITY, EVENT_CHANNEL_CAPACITY};
 use crate::io::webtransport_h2;
 use crate::io::webtransport_h3;
+
+/// 接続先の MOQT URI から `(authority, host, port, path)` を返す。
+///
+/// 不正な URI は、名前解決や接続を始める前に `ValueError` として返す。
+#[pyfunction(name = "_parse_moqt_target")]
+pub(crate) fn parse_moqt_target(url: &str) -> PyResult<(String, String, u16, String)> {
+    // fragment は接続先に含めず、Client は解釈しない (draft-ietf-moq-transport-23
+    // §6.1.1 (Fragment Identifiers))。この規則は将来の draft 改版で変わりうる。
+    let connection_uri = url.split_once('#').map_or(url, |(uri, _)| uri);
+    let target =
+        parse_url(connection_uri).map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let address = authority_parts(&target.authority)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let (host, port) = (address.host.to_owned(), address.port);
+    Ok((target.authority, host, port, target.path))
+}
 
 /// 接続方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

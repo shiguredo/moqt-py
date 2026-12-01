@@ -41,6 +41,10 @@ client.receive_control(server_setup)
 print(client.established, server.established)
 ```
 
+購読状態は `Session.subscription_cleanup_ready(request_id)` が `True` を返してから
+`Session.forget_subscription(request_id)` で回収する。PUBLISH_DONE を保留している間は、
+終端済みでも回収できない。送信データストリームを閉じ、終端を通知してから回収する。
+
 ## moqt.loc
 
 LOC (Low Overhead Media Container) のプロパティ codec。プロパティ ID の偶奇で値の型が決まり、
@@ -127,6 +131,10 @@ assert token.claims.authorize(c4m.MoqtAction.PUBLISH, (b"example.com",), b"video
 
 WebTransport (WT-H3 / WT-H2)、QUIC 直接接続、QMux 接続で MOQT セッションを張る client。
 接続方式は `Transport` で選ぶ (省略時は WT-H3)。
+
+`Client` は構築時に `moqt://` URI の authority、path、query を検証する。
+パーセントエンコードが不正、または authority に userinfo がある場合は `ValueError` になる。
+fragment は解釈せず、接続先や SETUP には含めない。
 
 ```python
 import asyncio

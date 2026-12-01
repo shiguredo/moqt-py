@@ -3034,6 +3034,7 @@ impl CoreSession {
     /// 終端の種類を推測しない。`reset` が真で `error_code` が `None` の場合は
     /// 「アプリケーションエラーコード無しのリセット」である
     /// (draft-ietf-webtrans-http3-16 §4.4 (Resetting Data Streams))。
+    /// 同じストリームの 2 回目以降の終端通知は無視する。
     #[pyo3(signature = (stream_id, reset=false, error_code=None, reliable_size=None))]
     fn receive_request_stream_closed(
         &mut self,
@@ -3429,8 +3430,13 @@ impl CoreSession {
             .and_then(|subscription| subscription.track_alias)
     }
 
-    /// 終了済みの subscription を破棄する。
+    /// 回収可能な subscription を破棄する。
+    ///
+    /// 保留中の PUBLISH_DONE がある場合を含め、破棄できないときは `False` を返す。
     fn forget_subscription(&mut self, request_id: u64) -> bool {
+        if self.session.subscription_cleanup_ready(request_id) != Some(true) {
+            return false;
+        }
         self.session.forget_subscription(request_id).is_some()
     }
 
@@ -3440,6 +3446,8 @@ impl CoreSession {
     }
 
     /// subscription が破棄可能かを返す。
+    ///
+    /// PUBLISH_DONE を保留している間は `False`、保持していない Request ID には `None` を返す。
     fn subscription_cleanup_ready(&self, request_id: u64) -> Option<bool> {
         self.session.subscription_cleanup_ready(request_id)
     }

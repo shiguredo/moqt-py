@@ -90,7 +90,7 @@ mod _native {
 
     // I/O 層 (Python の asyncio と接続するトランスポート)
     #[pymodule_export]
-    use crate::io::client::IoClient;
+    use crate::io::client::{IoClient, parse_moqt_target};
     #[pymodule_export]
     use crate::io::event::IoEvent;
     #[pymodule_export]

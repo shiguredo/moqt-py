@@ -19,6 +19,29 @@ def test_url_scheme_must_be_moqt() -> None:
         Client(url="https://127.0.0.1:4433/webtransport")
 
 
+@pytest.mark.parametrize(
+    ("url", "expected_error"),
+    [
+        ("moqt://example.com/live%2", "not a valid RFC 3986 path or query"),
+        ("moqt://example.com/live?source=%ZZ", "not a valid RFC 3986 path or query"),
+        ("moqt://example%ZZ.com/live", "not a valid RFC 3986 authority"),
+        ("moqt://user@example.com/live", "userinfo is not supported"),
+    ],
+    ids=["path", "query", "authority", "userinfo"],
+)
+def test_client_rejects_an_invalid_connection_uri(url: str, expected_error: str) -> None:
+    """
+    接続を始める前の Client の構築時に、不正な接続先 URI を拒否することを確認する。
+
+    moqt-rs の d958613 は RFC 3986 §2.1 (Percent-Encoding) に従わない値を URI の
+    解析時に拒否する。同 §3.2.1 (User Information) が許すとおり、userinfo も
+    拒否する。MOQT URI の構文は draft-ietf-moq-transport-23 §6.1 で定義され、
+    将来の draft 改版で変わる可能性がある。
+    """
+    with pytest.raises(ValueError, match=expected_error):
+        Client(url=url)
+
+
 def test_default_transport_is_webtransport_over_http3() -> None:
     """
     `transport` を省略した場合に WT-H3 になり、https URI へ接続することを確認する。
@@ -125,10 +148,15 @@ def test_quic_sets_authority_and_path_setup_options() -> None:
     (draft-ietf-moq-transport-23 §6.2.2 (Native QUIC) / §9.1.1 (AUTHORITY) /
     §9.1.2 (PATH))。
     """
-    client = Client(url="moqt://example.com:4433/live?token=1", transport=Transport.Quic)
+    # 有効な percent-encoding はデコードせず、そのまま wire に載せる。
+    # fragment は接続先の一部ではないため無視する (§6.1.1 (Fragment Identifiers))。
+    client = Client(
+        url="moqt://example.com:4433/live%20feed?source=%23#ignored",
+        transport=Transport.Quic,
+    )
     assert client._setup_options == {
         moqt.SETUP_OPTION_AUTHORITY: b"example.com:4433",
-        moqt.SETUP_OPTION_PATH: b"/live?token=1",
+        moqt.SETUP_OPTION_PATH: b"/live%20feed?source=%23",
     }
 
     # path を省略した場合は `/` になる

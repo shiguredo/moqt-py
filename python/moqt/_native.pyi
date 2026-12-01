@@ -4038,7 +4038,9 @@ class Session:
         """
     def forget_subscription(self, /, request_id: int) -> bool:
         """
-        終了済みの subscription を破棄する。
+        回収可能な subscription を破棄する。
+        
+        保留中の PUBLISH_DONE がある場合を含め、破棄できないときは `False` を返す。
         """
     def forget_track_status(self, /, request_id: int) -> bool:
         """
@@ -4174,6 +4176,7 @@ class Session:
         終端の種類を推測しない。`reset` が真で `error_code` が `None` の場合は
         「アプリケーションエラーコード無しのリセット」である
         (draft-ietf-webtrans-http3-16 §4.4 (Resetting Data Streams))。
+        同じストリームの 2 回目以降の終端通知は無視する。
         """
     def recv_data_stream_stop_sending(self, /, stream_id: int, error_code: int |None = None) -> list[Event]:
         """
@@ -4419,6 +4422,8 @@ class Session:
     def subscription_cleanup_ready(self, /, request_id: int) -> bool |None:
         """
         subscription が破棄可能かを返す。
+        
+        PUBLISH_DONE を保留している間は `False`、保持していない Request ID には `None` を返す。
         """
     def subscription_track_alias(self, /, request_id: int) -> int |None:
         """
@@ -5275,6 +5280,13 @@ class VerifyOptions:
         CAT では `CAT_CONTENT_TYPE` (`"CAT"`) を指定する。未指定の場合は `typ` を
         検証しない。
         """
+
+def _parse_moqt_target(url: str) -> tuple[str, str, int, str]:
+    """
+    接続先の MOQT URI から `(authority, host, port, path)` を返す。
+    
+    不正な URI は、名前解決や接続を始める前に `ValueError` として返す。
+    """
 
 def classify_data_stream_type(type_id: int) -> str |None:
     """

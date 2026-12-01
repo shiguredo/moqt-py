@@ -216,17 +216,23 @@ def test_request_stream_close_is_ignored_for_an_unknown_stream() -> None:
 
 def test_request_stream_close_is_ignored_after_the_first_notification() -> None:
     """
-    同じ request stream の終端を 2 回通知しても拒否しないことを確認する。
+    同じ request stream の cancel が終端イベントを二重に出さないことを確認する。
 
-    状態機械は 2 回目を未知の Request ID として拒否するため、I/O 層が
-    1 回目で対応を破棄して 2 回目を通知しないようにしている。
+    draft-ietf-moq-transport-23 §6.4.2.3 (Request Cancellation and Rejection) の cancel では
+    RESET_STREAM と STOP_SENDING が対で届きうる。moqt-rs の d958613 では、終端済みの
+    Request ID に対する遅延通知を無視する。Python のストリーム ID による通知でも、
+    終端は 1 回だけ観測でき、セッションは維持される。
     """
     client, server = _setup()
     stream_id = 4
-    _subscribe_round_trip(client, server, stream_id)
+    request_id = _subscribe_round_trip(client, server, stream_id)
 
-    client.receive_request_stream_closed(stream_id, False, None)
-    client.receive_request_stream_closed(stream_id, True, 0)
+    # 一度目の cancel だけが購読の終端を通知する。
+    events = client.receive_request_stream_closed(stream_id, True, moqt.STREAM_CANCELLED)
+    assert [event.kind for event in events] == ["request_terminated"]
+    assert events[0].request_id == request_id
+    assert client.receive_request_stream_closed(stream_id, True, moqt.STREAM_CANCELLED) == []
+    assert client.established is True
 
 
 def test_peer_reset_without_an_application_error_code_is_not_a_fin() -> None:
@@ -3233,6 +3239,49 @@ def test_terminated_subscription_is_forgotten_only_after_cleanup_is_ready() -> N
     # 回収後の照会と二重の回収は安全である
     assert client.subscription_cleanup_ready(request_id) is None
     assert client.forget_subscription(request_id) is False
+
+
+def test_subscription_cannot_be_forgotten_while_publish_done_is_pending() -> None:
+    """
+    保留中の PUBLISH_DONE がある購読は、終端状態でも回収できないことを確認する。
+
+    draft-ietf-moq-transport-23 §9.5.1 (Updating Subscriptions) は、更新を拒否した
+    publisher に PUBLISH_DONE の送信を求める。§9.9 (PUBLISH_DONE) により、その
+    送信はデータストリームが閉じるまで待つ。moqt-rs の d958613 は、保留中の間は
+    回収可能と判定しないようにした。節番号と規則は将来の draft 改版で変わりうる。
+    """
+    client, server = _setup()
+    request_stream_id = 4
+    data_stream_id = 3
+    request_id = _subscribe_round_trip(client, server, request_stream_id)
+    server.send_subgroup_header(data_stream_id, request_id, 1, 0)
+
+    # データストリームが開いた状態で REQUEST_UPDATE を拒否すると、先に REQUEST_ERROR だけを送る。
+    update = client.send_request_update(request_id, {})
+    server.receive_request_stream(request_stream_id, _message_data(update[0]), "peer")
+    rejected = server.send_request_error(
+        request_id, moqt.REQUEST_INTERNAL_ERROR, 0, "update failed"
+    )
+    assert [event.kind for event in rejected] == ["send_on_stream"]
+    message, _ = decode_message(_message_data(rejected[0]))
+    assert message.kind == "request_error"
+    assert rejected[0].fin is False
+
+    subscription = server.subscription(request_id)
+    assert subscription is not None
+    assert subscription["state"] == "terminated"
+    assert server.subscription_cleanup_ready(request_id) is False
+    assert server.forget_subscription(request_id) is False
+
+    # データストリームの終端で保留中の PUBLISH_DONE が送られ、その後に回収できる。
+    done = server.send_data_stream_closed(data_stream_id)
+    assert [event.kind for event in done] == ["send_on_stream"]
+    message, _ = decode_message(_message_data(done[0]))
+    assert message.kind == "publish_done"
+    assert message.body["status_code"] == moqt.PUBLISH_DONE_UPDATE_FAILED
+    assert done[0].fin is True
+    assert server.subscription_cleanup_ready(request_id) is True
+    assert server.forget_subscription(request_id) is True
 
 
 def test_terminated_fetch_is_forgotten_only_after_cleanup_is_ready() -> None:

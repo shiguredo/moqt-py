@@ -79,7 +79,10 @@ print(client.established, server.established)
 | 送信 | `send_subscribe()` / `send_publish()` / `send_fetch()` / `send_request_ok()` / `send_request_error()` / `send_subscribe_ok()` / `send_fetch_ok()` / `send_publish_done()` / `send_publish_state_notify()` / `send_goaway()` / `send_object_datagram()` / `send_padding_stream()` / `send_padding_datagram()` |
 | ストリーム | `register_local_request_stream()` / `reset_outgoing_data_stream()` / `send_data_stream_closed()` / `send_fetch_header()` / `send_fetch_object()` |
 | 状態 | `established` / `role()` / `last_error` / `peer_setup_options()` / `subscriptions()` / `fetches()` / `goaway_drain_ready()` / `goaway_drain_snapshot()` / `next_local_request_id()` |
-| 回収 | `forget_subscription()` / `forget_fetch()` / `forget_track_status()` |
+| 回収 | `subscription_cleanup_ready()` / `forget_subscription()` / `forget_fetch()` / `forget_track_status()` |
+
+`subscription_cleanup_ready()` は PUBLISH_DONE を保留している間は `False` を返す。
+送信データストリームの終端を通知し、保留が解消してから `forget_subscription()` で回収する。
 
 全 API は型スタブ `python/moqt/_native.pyi` の `class Session` にある。
 
@@ -249,6 +252,7 @@ asyncio.run(main())
 `Client(url, *, transport=None, verify_peer=True, origin="", ca_file=None, implementation="moqt-py", control_message_timeout=None, data_stream_timeout=None, setup_options=None)`
 
 - `url` は MOQT の URI (`moqt://host:port/path`)。`transport` を省略すると WT-H3 になる
+- 構築時に `url` の authority、path、query を検証する。パーセントエンコードが不正、または authority に userinfo がある場合は `ValueError` になる。fragment は解釈せず、接続先や SETUP には含めない
 - `ca_file` は WT-H3 / QUIC / QMux で使える。WT-H2 では `ValueError` になる
 - `control_message_timeout` と `data_stream_timeout` は peer の停止を検出する期限 (秒)。省略時は期限を設けない
 - `setup_options` は SETUP で送る Setup Option。AUTHORITY と PATH は QUIC 直接接続と QMux のときだけ指定できる
