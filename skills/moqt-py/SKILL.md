@@ -173,7 +173,7 @@ print(msf.MediaTimeline.decode(encoded, compression=msf.COMPRESSION_GZIP).entrie
 - 定数: `MSF_VERSION` / `CATALOG_TRACK_NAME` (カタログは `catalog` という Track 名で配信する) / `COMPRESSION_NONE` / `COMPRESSION_GZIP` (MSF_COMPRESSION property の値)
 - カタログとタイムラインの encode / decode は `compression` 引数を取る。値は MSF_COMPRESSION property の値 (`COMPRESSION_NONE` または `COMPRESSION_GZIP`) であり、gzip の magic byte による自動判定は行わない
 - メディア PTS は i64 であり、負値を扱える
-- `Track` と `CloneTrack` は CMSF-01 の SAP type (`max_grp_sap_starting_type` / `max_obj_sap_starting_type`) を持ち、`packaging` は `catalog` と `cmaf` も扱える
+- `Track` と `CloneTrack` は CMSF-01 の SAP type (`max_grp_sap_starting_type` / `max_obj_sap_starting_type`) を持ち、`packaging` は `catalog` / `cmaf` / `locmaf` も扱える。`locmaf` のトラックは `packaging_metadata` に `version` キーが必須である
 - Track 識別子 (`namespace--track`) の相互変換: `parse_name()` / `serialize_name()`、構成要素は `parse_namespace()` / `serialize_namespace()` / `parse_track_name()` / `serialize_track_name()`。`moqt.c4m.AuthorizationContext` が要求する `tns` / `tn` はこの表現である
 - そのほか `parse_msf_fragment()` / `parse_fragment_pairs()` / `resolve_catalog_variables()` / `resolve_timeline_template()`
 

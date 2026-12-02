@@ -1365,22 +1365,30 @@ class CloneTrack:
     @property
     def max_grp_sap_starting_type(self, /) -> int |None:
         """
-        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。cmaf でのみ使う。
+        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。
+        
+        cmaf / locmaf でのみ使う。
         """
     @max_grp_sap_starting_type.setter
     def max_grp_sap_starting_type(self, /, value: int |None) -> None:
         """
-        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。cmaf でのみ使う。
+        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。
+        
+        cmaf / locmaf でのみ使う。
         """
     @property
     def max_obj_sap_starting_type(self, /) -> int |None:
         """
-        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。cmaf でのみ使う。
+        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。
+        
+        cmaf / locmaf でのみ使う。
         """
     @max_obj_sap_starting_type.setter
     def max_obj_sap_starting_type(self, /, value: int |None) -> None:
         """
-        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。cmaf でのみ使う。
+        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。
+        
+        cmaf / locmaf でのみ使う。
         """
     @property
     def mime_type(self, /) -> str |None:
@@ -4568,9 +4576,14 @@ class Track:
     カタログの `tracks` / `publishTracks` と、delta 更新の add 操作が運ぶトラック 1 件で
     ある。JSON のフィールド名を snake_case にした属性を持つ。
     
-    `packaging` は draft §5.2.4 (Packaging) が定める `loc` / `mediatimeline` /
-    `eventtimeline` / `moqlog` / `moqmetrics` のいずれかである。それ以外の値を
+    `packaging` は `loc` / `mediatimeline` / `eventtimeline` / `moqlog` /
+    `moqmetrics` / `catalog` / `cmaf` / `locmaf` のいずれかである。`catalog` は
+    draft-ietf-moq-msf-02 §5.2.4 (Packaging)、`cmaf` は draft-ietf-moq-cmsf-01
+    §3.5.1 (CMAF packaging type)、`locmaf` は draft-einarsson-moq-locmaf-02
+    §5 (Catalog Signaling) が追加した値である。それ以外の値を
     [`Catalog::add_track`] や [`DeltaUpdate::add_tracks`] へ渡すと `ValueError` になる。
+    `locmaf` のトラックは `packaging_metadata` に `version` キーが必須であり、
+    ない場合は encode 時に `ValueError` になる (同 §5)。
     draft の MUST 違反 (eventType と packaging の組み合わせ、targetLatency と buffers の
     共存、mediatimeline / eventtimeline の depends と mimeType など) は encode 時に
     `ValueError` になる。
@@ -4854,22 +4867,30 @@ class Track:
     @property
     def max_grp_sap_starting_type(self, /) -> int |None:
         """
-        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。cmaf でのみ使う。
+        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。
+        
+        cmaf / locmaf でのみ使う。
         """
     @max_grp_sap_starting_type.setter
     def max_grp_sap_starting_type(self, /, value: int |None) -> None:
         """
-        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。cmaf でのみ使う。
+        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。
+        
+        cmaf / locmaf でのみ使う。
         """
     @property
     def max_obj_sap_starting_type(self, /) -> int |None:
         """
-        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。cmaf でのみ使う。
+        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。
+        
+        cmaf / locmaf でのみ使う。
         """
     @max_obj_sap_starting_type.setter
     def max_obj_sap_starting_type(self, /, value: int |None) -> None:
         """
-        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。cmaf でのみ使う。
+        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。
+        
+        cmaf / locmaf でのみ使う。
         """
     @property
     def mime_type(self, /) -> str |None:

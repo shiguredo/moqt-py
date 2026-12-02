@@ -72,9 +72,10 @@ fn json_member(
 /// draft-ietf-moq-msf-02 §5.2.4 (Packaging) の packaging 文字列を `MsfPackaging` へ変換する。
 ///
 /// 許容値は `loc` / `mediatimeline` / `eventtimeline` / `moqlog` / `moqmetrics` /
-/// `catalog` / `cmaf` である。`catalog` は draft-ietf-moq-msf-02 §5.2.4 (Packaging)、
-/// `cmaf` は draft-ietf-moq-cmsf-01 §3.5.1 (CMAF packaging type) が追加した値である。
-/// この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
+/// `catalog` / `cmaf` / `locmaf` である。`catalog` は draft-ietf-moq-msf-02
+/// §5.2.4 (Packaging)、`cmaf` は draft-ietf-moq-cmsf-01 §3.5.1 (CMAF packaging
+/// type)、`locmaf` は draft-einarsson-moq-locmaf-02 §5 (Catalog Signaling) が
+/// 追加した値である。この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
 fn packaging_from_string(value: &str) -> PyResult<MsfPackaging> {
     match value {
         "loc" => Ok(MsfPackaging::Loc),
@@ -84,8 +85,9 @@ fn packaging_from_string(value: &str) -> PyResult<MsfPackaging> {
         "moqmetrics" => Ok(MsfPackaging::MoqMetrics),
         "catalog" => Ok(MsfPackaging::Catalog),
         "cmaf" => Ok(MsfPackaging::Cmaf),
+        "locmaf" => Ok(MsfPackaging::Locmaf),
         other => Err(PyValueError::new_err(format!(
-            "unknown MSF packaging '{other}': expected one of loc / mediatimeline / eventtimeline / moqlog / moqmetrics / catalog / cmaf"
+            "unknown MSF packaging '{other}': expected one of loc / mediatimeline / eventtimeline / moqlog / moqmetrics / catalog / cmaf / locmaf"
         ))),
     }
 }
@@ -902,9 +904,14 @@ impl RemoveTrack {
 /// カタログの `tracks` / `publishTracks` と、delta 更新の add 操作が運ぶトラック 1 件で
 /// ある。JSON のフィールド名を snake_case にした属性を持つ。
 ///
-/// `packaging` は draft §5.2.4 (Packaging) が定める `loc` / `mediatimeline` /
-/// `eventtimeline` / `moqlog` / `moqmetrics` のいずれかである。それ以外の値を
+/// `packaging` は `loc` / `mediatimeline` / `eventtimeline` / `moqlog` /
+/// `moqmetrics` / `catalog` / `cmaf` / `locmaf` のいずれかである。`catalog` は
+/// draft-ietf-moq-msf-02 §5.2.4 (Packaging)、`cmaf` は draft-ietf-moq-cmsf-01
+/// §3.5.1 (CMAF packaging type)、`locmaf` は draft-einarsson-moq-locmaf-02
+/// §5 (Catalog Signaling) が追加した値である。それ以外の値を
 /// [`Catalog::add_track`] や [`DeltaUpdate::add_tracks`] へ渡すと `ValueError` になる。
+/// `locmaf` のトラックは `packaging_metadata` に `version` キーが必須であり、
+/// ない場合は encode 時に `ValueError` になる (同 §5)。
 /// draft の MUST 違反 (eventType と packaging の組み合わせ、targetLatency と buffers の
 /// 共存、mediatimeline / eventtimeline の depends と mimeType など) は encode 時に
 /// `ValueError` になる。
@@ -1003,9 +1010,13 @@ pub(crate) struct Track {
     pub auth_info: Option<Vec<Py<AuthInfo>>>,
     /// accessibility 記述子 (draft-ietf-moq-msf-02 §5.2.44 (Accessibility))。
     pub accessibility: Vec<Py<Accessibility>>,
-    /// Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。cmaf でのみ使う。
+    /// Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。
+    ///
+    /// cmaf / locmaf でのみ使う。
     pub max_grp_sap_starting_type: Option<u64>,
-    /// Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。cmaf でのみ使う。
+    /// Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。
+    ///
+    /// cmaf / locmaf でのみ使う。
     pub max_obj_sap_starting_type: Option<u64>,
 }
 
@@ -1267,9 +1278,13 @@ pub(crate) struct CloneTrack {
     pub auth_info: Option<Vec<Py<AuthInfo>>>,
     /// accessibility 記述子 (draft-ietf-moq-msf-02 §5.2.44 (Accessibility))。
     pub accessibility: Option<Vec<Py<Accessibility>>>,
-    /// Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。cmaf でのみ使う。
+    /// Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。
+    ///
+    /// cmaf / locmaf でのみ使う。
     pub max_grp_sap_starting_type: Option<u64>,
-    /// Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。cmaf でのみ使う。
+    /// Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。
+    ///
+    /// cmaf / locmaf でのみ使う。
     pub max_obj_sap_starting_type: Option<u64>,
 }
 

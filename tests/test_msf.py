@@ -619,6 +619,61 @@ def test_catalog_accepts_catalog_and_cmaf_packaging() -> None:
     ]
 
 
+def test_catalog_accepts_locmaf_packaging() -> None:
+    """
+    LOCMAF draft-02 が追加した packaging を往復できることを確認する。
+
+    draft-einarsson-moq-locmaf-02 §5 (Catalog Signaling) は MSF の packaging の
+    許容値に `locmaf` を追加する。locmaf の track は cmaf と同じく initRef を必須とし、
+    packagingMetadata に version キーを持つ MUST がある (同 §5)。
+    LOCMAF の version は catalog の version とは独立に管理される。
+    この仕様は draft 由来であり、将来変更される可能性がある。
+    """
+    catalog = Catalog()
+    locmaf = Track("video", "locmaf", True)
+    locmaf.init_ref = "init"
+    locmaf.packaging_metadata = "version=0.4"
+    locmaf.max_grp_sap_starting_type = 2
+    locmaf.max_obj_sap_starting_type = 3
+    catalog.add_track(locmaf)
+    catalog.add_init_data(InitData("init", "AAAA"))
+
+    encoded = Catalog.decode(catalog.encode())
+
+    assert encoded.tracks == [
+        {
+            "name": "video",
+            "packaging": "locmaf",
+            "isLive": True,
+            "initRef": "init",
+            "packagingMetadata": "version=0.4",
+            "maxGrpSapStartingType": 2,
+            "maxObjSapStartingType": 3,
+        },
+    ]
+
+
+def test_catalog_rejects_locmaf_without_a_version() -> None:
+    """
+    packagingMetadata に version キーを持たない locmaf の track を encode 時に
+    拒否することを確認する。
+
+    draft-einarsson-moq-locmaf-02 §5 (Catalog Signaling): "A locmaf track MUST
+    carry packagingMetadata with a version key."
+    """
+    catalog = Catalog()
+    track = Track("video", "locmaf", True)
+    track.init_ref = "init"
+    catalog.add_track(track)
+    catalog.add_init_data(InitData("init", "AAAA"))
+
+    with pytest.raises(
+        ValueError,
+        match="packaging 'locmaf' MUST specify packagingMetadata with a version key",
+    ):
+        catalog.encode()
+
+
 def test_catalog_rejects_event_type_outside_an_event_timeline() -> None:
     """
     packaging が eventtimeline でないトラックの eventType を encode 時に拒否することを確認する。
