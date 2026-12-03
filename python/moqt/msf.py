@@ -12,6 +12,10 @@ delta 更新の適用を担う。
 ``DeltaUpdate`` の各メソッドがそれらを取り込む。追加した内容が draft の MUST に
 違反する場合は encode 時に ``ValueError`` になる。
 
+Content Protection (draft-ietf-moq-cmsf-01 §4.1) の DRM 記述は ``ContentProtection`` /
+``DrmSystem`` / ``DrmUrl`` で組み立て、``Catalog.add_content_protection`` で root へ
+登録する。トラックは ``content_protection_ref_ids`` でその ``ref_id`` を参照する。
+
 Track 識別子 (``namespace--track``) と、その構成要素である namespace と Track 名の
 正規表現 (draft-ietf-moq-transport-23 §8.8) の相互変換も扱う。``parse_name`` /
 ``serialize_name`` が識別子全体、``parse_namespace`` / ``serialize_namespace`` と
@@ -33,7 +37,10 @@ from moqt._native import (
     Buffers,
     Catalog,
     CloneTrack,
+    ContentProtection,
     DeltaUpdate,
+    DrmSystem,
+    DrmUrl,
     EventTimeline,
     InitData,
     MediaTimeline,
@@ -56,6 +63,10 @@ from moqt._native import (
 MSF_VERSION: str = _native.MSF_VERSION
 """このライブラリが対応する MSF のバージョン (draft-ietf-moq-msf-02 §5.1.1)。"""
 
+CMSF_FAIRPLAY_SYSTEM_ID: str = _native.CMSF_FAIRPLAY_SYSTEM_ID
+"""FairPlay Streaming の DRM システム ID (draft-ietf-moq-cmsf-01 Table 4)。
+この ID の Content Protection エントリは ``cert_url`` が必須である (同 §4.1.1.4.3)。"""
+
 CATALOG_TRACK_NAME: bytes = _native.MSF_CATALOG_TRACK_NAME
 """カタログを配信する Track 名 (draft-ietf-moq-msf-02 §5 (Catalog))。"""
 
@@ -69,6 +80,7 @@ COMPRESSION_GZIP: int = _native.COMPRESSION_GZIP
 
 __all__ = [
     "CATALOG_TRACK_NAME",
+    "CMSF_FAIRPLAY_SYSTEM_ID",
     "COMPRESSION_GZIP",
     "COMPRESSION_NONE",
     "MSF_VERSION",
@@ -77,7 +89,10 @@ __all__ = [
     "Buffers",
     "Catalog",
     "CloneTrack",
+    "ContentProtection",
     "DeltaUpdate",
+    "DrmSystem",
+    "DrmUrl",
     "EventTimeline",
     "InitData",
     "MediaTimeline",

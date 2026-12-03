@@ -14,11 +14,12 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
 use shiguredo_moqt::msf::{
-    self, MSF_CATALOG_TRACK_NAME, MSF_VERSION, MsfAccessibility, MsfAuthInfo, MsfBuffers,
-    MsfCatalog, MsfCatalogDocument, MsfCloneTrack, MsfCompression, MsfDeltaOperation,
-    MsfDeltaUpdate, MsfDependency, MsfEventIndex, MsfEventTimeline, MsfEventTimelineEntry,
-    MsfInitData, MsfInitDataKind, MsfMediaTimeline, MsfMediaTimelineEntry, MsfPackaging,
-    MsfRemoveTrack, MsfTemplate, MsfTrack, uri,
+    self, CMSF_FAIRPLAY_SYSTEM_ID, CmsfContentProtection, CmsfDrmSystem, CmsfDrmUrl, CmsfScheme,
+    MSF_CATALOG_TRACK_NAME, MSF_VERSION, MsfAccessibility, MsfAuthInfo, MsfBuffers, MsfCatalog,
+    MsfCatalogDocument, MsfCloneTrack, MsfCompression, MsfDeltaOperation, MsfDeltaUpdate,
+    MsfDependency, MsfEventIndex, MsfEventTimeline, MsfEventTimelineEntry, MsfInitData,
+    MsfInitDataKind, MsfMediaTimeline, MsfMediaTimelineEntry, MsfPackaging, MsfRemoveTrack,
+    MsfTemplate, MsfTrack, uri,
 };
 use shiguredo_moqt::name;
 
@@ -137,8 +138,8 @@ pub(crate) struct Catalog {
 impl Catalog {
     /// 空のカタログを作成する。
     ///
-    /// version は対応する MSF バージョン、tracks / publishTracks / initDataList は
-    /// 空になる。
+    /// version は対応する MSF バージョン、tracks / publishTracks / initDataList /
+    /// contentProtections は空になる。
     #[new]
     fn new() -> Self {
         Self {
@@ -279,6 +280,23 @@ impl Catalog {
         Ok(())
     }
 
+    /// Content Protection を `contentProtections` へ追加する
+    /// (draft-ietf-moq-cmsf-01 §4.1.1 (Content Protections))。
+    ///
+    /// 保護されたトラックの `content_protection_ref_ids` が指す `ref_id` をここで
+    /// 登録する。登録の無い id を指すトラックは encode 時に `ValueError` になる。
+    /// delta 更新の root には置けないため、delta 更新では使えない (同 §4.1.1 / MSF-02 §5.3)。
+    fn add_content_protection(
+        &mut self,
+        content_protection: &Bound<'_, ContentProtection>,
+    ) -> PyResult<()> {
+        let content_protection = content_protection
+            .borrow()
+            .to_inner(content_protection.py())?;
+        self.inner.content_protections.push(content_protection);
+        Ok(())
+    }
+
     /// MSF バージョン (draft-ietf-moq-msf-02 §5.1.1)。
     #[getter]
     fn version(&self) -> &str {
@@ -335,6 +353,17 @@ impl Catalog {
         let text = self.to_json()?;
         let default = pyo3::types::PyList::empty(py).into_any();
         json_member(py, &text, "initDataList", &default)
+    }
+
+    /// Content Protection の一覧
+    /// (draft-ietf-moq-cmsf-01 §4.1.1 (Content Protections))。
+    ///
+    /// draft のフィールド名を持つ辞書のリストとして返す。空のときは空のリストになる。
+    #[getter]
+    fn content_protections(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let text = self.to_json()?;
+        let default = pyo3::types::PyList::empty(py).into_any();
+        json_member(py, &text, "contentProtections", &default)
     }
 
     fn __repr__(&self) -> String {
@@ -845,6 +874,217 @@ impl InitData {
     }
 }
 
+/// DRM システムの URL (draft-ietf-moq-cmsf-01 §4.1.1.4.2〜§4.1.1.4.4)。
+///
+/// `url` は必須で、`kind` は JSON key `type` に対応する任意の値である。
+/// [`DrmSystem`] の `la_url` と `cert_url` が持つ。
+///
+/// この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
+#[pyclass(name = "DrmUrl", get_all, set_all)]
+pub(crate) struct DrmUrl {
+    /// URL。
+    pub url: String,
+    /// JSON key `type`。ライセンスサーバーや証明書サーバーの種別を表す。
+    pub kind: Option<String>,
+}
+
+impl DrmUrl {
+    /// `CmsfDrmUrl` へ変換する。
+    fn to_inner(&self) -> CmsfDrmUrl {
+        CmsfDrmUrl {
+            url: self.url.clone(),
+            kind: self.kind.clone(),
+        }
+    }
+}
+
+#[pymethods]
+impl DrmUrl {
+    /// DRM システムの URL を組み立てる。
+    #[new]
+    #[pyo3(signature = (url, kind = None))]
+    fn new(url: String, kind: Option<String>) -> Self {
+        Self { url, kind }
+    }
+
+    /// URL は認証情報を含み得るため、値を出さずにバイト長だけを表示する。
+    fn __repr__(&self) -> String {
+        format!(
+            "DrmUrl(url_len={}, kind={})",
+            self.url.len(),
+            format_optional(self.kind.as_deref())
+        )
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+        match other.cast::<DrmUrl>() {
+            Ok(other) => {
+                let other = other.borrow();
+                self.url == other.url && self.kind == other.kind
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+/// Content Protection の DRM システム記述
+/// (draft-ietf-moq-cmsf-01 §4.1.1.4 (DRM System))。
+///
+/// `system_id` は必須の UUID 文字列である。`pssh` は Base64 の PSSH box であり、
+/// FairPlay の `system_id` を持つ entry は `cert_url` が必須である (同 §4.1.1.4.3)。
+///
+/// この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
+#[pyclass(name = "DrmSystem", get_all, set_all)]
+pub(crate) struct DrmSystem {
+    /// DRM システム ID (UUID の 8-4-4-4-12 表記)。
+    pub system_id: String,
+    /// ライセンスサーバーの URL。
+    pub la_url: Option<Py<DrmUrl>>,
+    /// 証明書サーバーの URL。
+    pub cert_url: Option<Py<DrmUrl>>,
+    /// Base64 の PSSH box。
+    pub pssh: Option<String>,
+}
+
+impl DrmSystem {
+    /// `CmsfDrmSystem` へ変換する。
+    fn to_inner(&self, py: Python<'_>) -> CmsfDrmSystem {
+        CmsfDrmSystem {
+            system_id: self.system_id.clone(),
+            la_url: self.la_url.as_ref().map(|url| url.borrow(py).to_inner()),
+            cert_url: self.cert_url.as_ref().map(|url| url.borrow(py).to_inner()),
+            pssh: self.pssh.clone(),
+        }
+    }
+}
+
+#[pymethods]
+impl DrmSystem {
+    /// DRM システム記述を組み立てる。
+    #[new]
+    #[pyo3(signature = (system_id, la_url = None, cert_url = None, pssh = None))]
+    fn new(
+        system_id: String,
+        la_url: Option<Py<DrmUrl>>,
+        cert_url: Option<Py<DrmUrl>>,
+        pssh: Option<String>,
+    ) -> Self {
+        Self {
+            system_id,
+            la_url,
+            cert_url,
+            pssh,
+        }
+    }
+
+    /// PSSH は DRM 固有の初期化データであり、値を出さずにバイト長だけを表示する。
+    fn __repr__(&self) -> String {
+        format!(
+            "DrmSystem(system_id={}, pssh_len={})",
+            self.system_id,
+            format_optional(self.pssh.as_deref().map(str::len))
+        )
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+        match other.cast::<DrmSystem>() {
+            Ok(other) => {
+                let py = other.py();
+                let other = other.borrow();
+                self.to_inner(py) == other.to_inner(py)
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+/// カタログ root の Content Protection エントリ
+/// (draft-ietf-moq-cmsf-01 §4.1.1 (Content Protections))。
+///
+/// `ref_id` はカタログ内で一意であり、`default_kids` は 1 件以上必要である。
+/// `scheme` は `cenc` または `cbcs` である (同 §4.1.1.3)。トラックは
+/// `content_protection_ref_ids` でこのエントリの `ref_id` を参照する。
+/// [`Catalog::add_content_protection`] で登録する。
+///
+/// この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
+#[pyclass(name = "ContentProtection", get_all, set_all)]
+pub(crate) struct ContentProtection {
+    /// エントリを識別する一意な ID。
+    pub ref_id: String,
+    /// 既定の KID (UUID の 8-4-4-4-12 表記) の一覧。
+    pub default_kids: Vec<String>,
+    /// 保護スキーム (`cenc` / `cbcs`)。
+    pub scheme: String,
+    /// DRM システム。
+    pub drm_system: Py<DrmSystem>,
+}
+
+impl ContentProtection {
+    /// `CmsfContentProtection` へ変換する。
+    fn to_inner(&self, py: Python<'_>) -> PyResult<CmsfContentProtection> {
+        Ok(CmsfContentProtection {
+            ref_id: self.ref_id.clone(),
+            default_kids: self.default_kids.clone(),
+            scheme: cmsf_scheme_from_string(&self.scheme)?,
+            drm_system: self.drm_system.borrow(py).to_inner(py),
+        })
+    }
+}
+
+/// 保護スキームの文字列を `CmsfScheme` へ変換する。
+///
+/// draft-ietf-moq-cmsf-01 §4.1.1.3 (Scheme) が許容するのは `cenc` と `cbcs` だけである。
+/// `cbc1` / `cens` は同 draft の Table 3 にないため扱わない。
+fn cmsf_scheme_from_string(value: &str) -> PyResult<CmsfScheme> {
+    match value {
+        "cenc" => Ok(CmsfScheme::Cenc),
+        "cbcs" => Ok(CmsfScheme::Cbcs),
+        other => Err(PyValueError::new_err(format!(
+            "unknown CMSF content protection scheme '{other}': expected one of cenc / cbcs"
+        ))),
+    }
+}
+
+#[pymethods]
+impl ContentProtection {
+    /// カタログ root の Content Protection エントリを組み立てる。
+    #[new]
+    fn new(
+        ref_id: String,
+        default_kids: Vec<String>,
+        scheme: String,
+        drm_system: Py<DrmSystem>,
+    ) -> Self {
+        Self {
+            ref_id,
+            default_kids,
+            scheme,
+            drm_system,
+        }
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ContentProtection(ref_id={}, scheme={})",
+            self.ref_id, self.scheme
+        )
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+        match other.cast::<ContentProtection>() {
+            Ok(other) => {
+                let py = other.py();
+                let other = other.borrow();
+                match (self.to_inner(py), other.to_inner(py)) {
+                    (Ok(left), Ok(right)) => left == right,
+                    _ => false,
+                }
+            }
+            Err(_) => false,
+        }
+    }
+}
+
 /// カタログから削除するトラックの参照
 /// (draft-ietf-moq-msf-02 §5.1.6 (Delta update) の remove 操作)。
 ///
@@ -1018,6 +1258,12 @@ pub(crate) struct Track {
     ///
     /// cmaf / locmaf でのみ使う。
     pub max_obj_sap_starting_type: Option<u64>,
+    /// Content Protection の参照 ID 一覧
+    /// (draft-ietf-moq-cmsf-01 §4.1.2 (Content Protection Reference IDs))。
+    ///
+    /// 保護された track が root の `contentProtections` の entry を `ref_id` で参照する。
+    /// cmaf / locmaf の track でのみ使う。`None` は平文である。
+    pub content_protection_ref_ids: Option<Vec<String>>,
 }
 
 impl Track {
@@ -1068,6 +1314,7 @@ impl Track {
             accessibility: Vec::new(),
             max_grp_sap_starting_type: None,
             max_obj_sap_starting_type: None,
+            content_protection_ref_ids: None,
         }
     }
 
@@ -1138,6 +1385,7 @@ impl Track {
                 .collect(),
             max_grp_sap_starting_type: self.max_grp_sap_starting_type,
             max_obj_sap_starting_type: self.max_obj_sap_starting_type,
+            content_protection_ref_ids: self.content_protection_ref_ids.clone(),
         })
     }
 }
@@ -1286,6 +1534,12 @@ pub(crate) struct CloneTrack {
     ///
     /// cmaf / locmaf でのみ使う。
     pub max_obj_sap_starting_type: Option<u64>,
+    /// Content Protection の参照 ID 一覧
+    /// (draft-ietf-moq-cmsf-01 §4.1.2 (Content Protection Reference IDs))。
+    ///
+    /// 省略した場合は親トラックから継承する。packaging を省略した断片では、継承の解決後
+    /// まで空配列かどうかの判断を保留する。cmaf / locmaf のトラックでのみ使う。
+    pub content_protection_ref_ids: Option<Vec<String>>,
 }
 
 impl CloneTrack {
@@ -1338,6 +1592,7 @@ impl CloneTrack {
             accessibility: None,
             max_grp_sap_starting_type: None,
             max_obj_sap_starting_type: None,
+            content_protection_ref_ids: None,
         }
     }
 
@@ -1413,6 +1668,7 @@ impl CloneTrack {
             }),
             max_grp_sap_starting_type: self.max_grp_sap_starting_type,
             max_obj_sap_starting_type: self.max_obj_sap_starting_type,
+            content_protection_ref_ids: self.content_protection_ref_ids.clone(),
         })
     }
 }
@@ -1972,5 +2228,7 @@ pub(crate) fn register_constants(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // MSF_COMPRESSION property の値 (draft-ietf-moq-msf-02 §12.1.2 (Table 14))
     module.add("COMPRESSION_NONE", MsfCompression::None.value())?;
     module.add("COMPRESSION_GZIP", MsfCompression::Gzip.value())?;
+    // FairPlay Streaming の DRM システム ID (draft-ietf-moq-cmsf-01 Table 4)
+    module.add("CMSF_FAIRPLAY_SYSTEM_ID", CMSF_FAIRPLAY_SYSTEM_ID)?;
     Ok(())
 }

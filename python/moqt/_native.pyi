@@ -743,10 +743,19 @@ class Catalog:
         """
         空のカタログを作成する。
         
-        version は対応する MSF バージョン、tracks / publishTracks / initDataList は
-        空になる。
+        version は対応する MSF バージョン、tracks / publishTracks / initDataList /
+        contentProtections は空になる。
         """
     def __repr__(self, /) -> str: ...
+    def add_content_protection(self, /, content_protection: ContentProtection) -> None:
+        """
+        Content Protection を `contentProtections` へ追加する
+        (draft-ietf-moq-cmsf-01 §4.1.1 (Content Protections))。
+        
+        保護されたトラックの `content_protection_ref_ids` が指す `ref_id` をここで
+        登録する。登録の無い id を指すトラックは encode 時に `ValueError` になる。
+        delta 更新の root には置けないため、delta 更新では使えない (同 §4.1.1 / MSF-02 §5.3)。
+        """
     def add_init_data(self, /, init_data: InitData) -> None:
         """
         初期化データを `initDataList` へ追加する
@@ -785,6 +794,14 @@ class Catalog:
         
         適用規則は [`Catalog::apply_delta`] と同じである。JSON 文字列を経由せずに
         組み立てた操作を適用する場合に使う。
+        """
+    @property
+    def content_protections(self, /) -> Any:
+        """
+        Content Protection の一覧
+        (draft-ietf-moq-cmsf-01 §4.1.1 (Content Protections))。
+        
+        draft のフィールド名を持つ辞書のリストとして返す。空のときは空のリストになる。
         """
     @staticmethod
     def decode(data: bytes, compression: int = 0) -> Catalog:
@@ -1209,6 +1226,24 @@ class CloneTrack:
     def connection_uri(self, /, value: str |None) -> None:
         """
         接続先 URI (draft-ietf-moq-msf-02 §5.2.37 (Connection URI))。
+        """
+    @property
+    def content_protection_ref_ids(self, /) -> list[str] |None:
+        """
+        Content Protection の参照 ID 一覧
+        (draft-ietf-moq-cmsf-01 §4.1.2 (Content Protection Reference IDs))。
+        
+        省略した場合は親トラックから継承する。packaging を省略した断片では、継承の解決後
+        まで空配列かどうかの判断を保留する。cmaf / locmaf のトラックでのみ使う。
+        """
+    @content_protection_ref_ids.setter
+    def content_protection_ref_ids(self, /, value: Sequence[str] |None) -> None:
+        """
+        Content Protection の参照 ID 一覧
+        (draft-ietf-moq-cmsf-01 §4.1.2 (Content Protection Reference IDs))。
+        
+        省略した場合は親トラックから継承する。packaging を省略した断片では、継承の解決後
+        まで空配列かどうかの判断を保留する。cmaf / locmaf のトラックでのみ使う。
         """
     @property
     def depends(self, /) -> list[Any] |None:
@@ -1674,6 +1709,66 @@ class Confirmation:
     def raw(self, /, value: Sequence[tuple[CborValue, CborValue]]) -> None:
         """
         解釈しなかった confirmation の値を設定する。
+        """
+
+@final
+class ContentProtection:
+    """
+    カタログ root の Content Protection エントリ
+    (draft-ietf-moq-cmsf-01 §4.1.1 (Content Protections))。
+    
+    `ref_id` はカタログ内で一意であり、`default_kids` は 1 件以上必要である。
+    `scheme` は `cenc` または `cbcs` である (同 §4.1.1.3)。トラックは
+    `content_protection_ref_ids` でこのエントリの `ref_id` を参照する。
+    [`Catalog::add_content_protection`] で登録する。
+    
+    この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
+    """
+    def __eq__(self, other: object, /) -> bool: ...
+    def __new__(cls, /, ref_id: str, default_kids: Sequence[str], scheme: str, drm_system: DrmSystem) -> ContentProtection:
+        """
+        カタログ root の Content Protection エントリを組み立てる。
+        """
+    def __repr__(self, /) -> str: ...
+    @property
+    def default_kids(self, /) -> list[str]:
+        """
+        既定の KID (UUID の 8-4-4-4-12 表記) の一覧。
+        """
+    @default_kids.setter
+    def default_kids(self, /, value: Sequence[str]) -> None:
+        """
+        既定の KID (UUID の 8-4-4-4-12 表記) の一覧。
+        """
+    @property
+    def drm_system(self, /) -> DrmSystem:
+        """
+        DRM システム。
+        """
+    @drm_system.setter
+    def drm_system(self, /, value: DrmSystem) -> None:
+        """
+        DRM システム。
+        """
+    @property
+    def ref_id(self, /) -> str:
+        """
+        エントリを識別する一意な ID。
+        """
+    @ref_id.setter
+    def ref_id(self, /, value: str) -> None:
+        """
+        エントリを識別する一意な ID。
+        """
+    @property
+    def scheme(self, /) -> str:
+        """
+        保護スキーム (`cenc` / `cbcs`)。
+        """
+    @scheme.setter
+    def scheme(self, /, value: str) -> None:
+        """
+        保護スキーム (`cenc` / `cbcs`)。
         """
 
 @final
@@ -2427,6 +2522,107 @@ class DpopVerification:
     def track_name(self, /) -> bytes:
         """
         対象の Track Name。
+        """
+
+@final
+class DrmSystem:
+    """
+    Content Protection の DRM システム記述
+    (draft-ietf-moq-cmsf-01 §4.1.1.4 (DRM System))。
+    
+    `system_id` は必須の UUID 文字列である。`pssh` は Base64 の PSSH box であり、
+    FairPlay の `system_id` を持つ entry は `cert_url` が必須である (同 §4.1.1.4.3)。
+    
+    この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
+    """
+    def __eq__(self, other: object, /) -> bool: ...
+    def __new__(cls, /, system_id: str, la_url: DrmUrl |None = None, cert_url: DrmUrl |None = None, pssh: str |None = None) -> DrmSystem:
+        """
+        DRM システム記述を組み立てる。
+        """
+    def __repr__(self, /) -> str:
+        """
+        PSSH は DRM 固有の初期化データであり、値を出さずにバイト長だけを表示する。
+        """
+    @property
+    def cert_url(self, /) -> DrmUrl |None:
+        """
+        証明書サーバーの URL。
+        """
+    @cert_url.setter
+    def cert_url(self, /, value: DrmUrl |None) -> None:
+        """
+        証明書サーバーの URL。
+        """
+    @property
+    def la_url(self, /) -> DrmUrl |None:
+        """
+        ライセンスサーバーの URL。
+        """
+    @la_url.setter
+    def la_url(self, /, value: DrmUrl |None) -> None:
+        """
+        ライセンスサーバーの URL。
+        """
+    @property
+    def pssh(self, /) -> str |None:
+        """
+        Base64 の PSSH box。
+        """
+    @pssh.setter
+    def pssh(self, /, value: str |None) -> None:
+        """
+        Base64 の PSSH box。
+        """
+    @property
+    def system_id(self, /) -> str:
+        """
+        DRM システム ID (UUID の 8-4-4-4-12 表記)。
+        """
+    @system_id.setter
+    def system_id(self, /, value: str) -> None:
+        """
+        DRM システム ID (UUID の 8-4-4-4-12 表記)。
+        """
+
+@final
+class DrmUrl:
+    """
+    DRM システムの URL (draft-ietf-moq-cmsf-01 §4.1.1.4.2〜§4.1.1.4.4)。
+    
+    `url` は必須で、`kind` は JSON key `type` に対応する任意の値である。
+    [`DrmSystem`] の `la_url` と `cert_url` が持つ。
+    
+    この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
+    """
+    def __eq__(self, other: object, /) -> bool: ...
+    def __new__(cls, /, url: str, kind: str |None = None) -> DrmUrl:
+        """
+        DRM システムの URL を組み立てる。
+        """
+    def __repr__(self, /) -> str:
+        """
+        URL は認証情報を含み得るため、値を出さずにバイト長だけを表示する。
+        """
+    @property
+    def kind(self, /) -> str |None:
+        """
+        JSON key `type`。ライセンスサーバーや証明書サーバーの種別を表す。
+        """
+    @kind.setter
+    def kind(self, /, value: str |None) -> None:
+        """
+        JSON key `type`。ライセンスサーバーや証明書サーバーの種別を表す。
+        """
+    @property
+    def url(self, /) -> str:
+        """
+        URL。
+        """
+    @url.setter
+    def url(self, /, value: str) -> None:
+        """
+        URL。
         """
 
 @final
@@ -4711,6 +4907,24 @@ class Track:
     def connection_uri(self, /, value: str |None) -> None:
         """
         接続先 URI (draft-ietf-moq-msf-02 §5.2.37 (Connection URI))。
+        """
+    @property
+    def content_protection_ref_ids(self, /) -> list[str] |None:
+        """
+        Content Protection の参照 ID 一覧
+        (draft-ietf-moq-cmsf-01 §4.1.2 (Content Protection Reference IDs))。
+        
+        保護された track が root の `contentProtections` の entry を `ref_id` で参照する。
+        cmaf / locmaf の track でのみ使う。`None` は平文である。
+        """
+    @content_protection_ref_ids.setter
+    def content_protection_ref_ids(self, /, value: Sequence[str] |None) -> None:
+        """
+        Content Protection の参照 ID 一覧
+        (draft-ietf-moq-cmsf-01 §4.1.2 (Content Protection Reference IDs))。
+        
+        保護された track が root の `contentProtections` の entry を `ref_id` で参照する。
+        cmaf / locmaf の track でのみ使う。`None` は平文である。
         """
     @property
     def depends(self, /) -> list[Any]:

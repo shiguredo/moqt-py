@@ -10,7 +10,10 @@ from moqt.msf import (
     Buffers,
     Catalog,
     CloneTrack,
+    ContentProtection,
     DeltaUpdate,
+    DrmSystem,
+    DrmUrl,
     EventTimeline,
     InitData,
     MediaTimeline,
@@ -674,6 +677,138 @@ def test_catalog_rejects_locmaf_without_a_version() -> None:
         catalog.encode()
 
 
+def test_catalog_accepts_content_protection() -> None:
+    """
+    CMSF-01 の Content Protection を組み立てて往復できることを確認する。
+
+    draft-ietf-moq-cmsf-01 §4.1.1 (Content Protections): root の contentProtections は
+    refID / defaultKID / scheme / drmSystem を持ち、drmSystem は任意の laURL / certURL /
+    pssh を持つ。§4.1.1.4.2: URL object は任意の type キーを持つ。
+    §4.1.2 (Content Protection Reference IDs): 保護された track は
+    contentProtectionRefIDs で entry を参照する。
+    この仕様は draft 由来であり、将来変更される可能性がある。
+    """
+    catalog = Catalog()
+    catalog.add_content_protection(
+        ContentProtection(
+            "cp-0",
+            ["11111111-1111-1111-1111-111111111111"],
+            "cenc",
+            DrmSystem(
+                "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed",
+                la_url=DrmUrl("https://license.example.com/widevine", kind="license"),
+                pssh="AAAAHGZ0eXBjbWYy",
+            ),
+        )
+    )
+    video = Track("video", "cmaf", True)
+    video.init_ref = "init"
+    video.content_protection_ref_ids = ["cp-0"]
+    catalog.add_track(video)
+    catalog.add_init_data(InitData("init", "AAAA"))
+
+    encoded = Catalog.decode(catalog.encode())
+
+    assert encoded.content_protections == [
+        {
+            "refID": "cp-0",
+            "defaultKID": ["11111111-1111-1111-1111-111111111111"],
+            "scheme": "cenc",
+            "drmSystem": {
+                "systemID": "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed",
+                "laURL": {
+                    "url": "https://license.example.com/widevine",
+                    "type": "license",
+                },
+                "pssh": "AAAAHGZ0eXBjbWYy",
+            },
+        }
+    ]
+    assert encoded.tracks == [
+        {
+            "name": "video",
+            "packaging": "cmaf",
+            "isLive": True,
+            "initRef": "init",
+            "contentProtectionRefIDs": ["cp-0"],
+        }
+    ]
+    # 平文のカタログは root の contentProtections を持たない
+    plain = Catalog()
+    plain.add_track(Track("video", "loc", True))
+    assert Catalog.decode(plain.encode()).content_protections == []
+
+
+def test_catalog_rejects_an_unknown_content_protection_scheme() -> None:
+    """
+    CMSF が許容しない保護スキームを追加時に拒否することを確認する。
+
+    draft-ietf-moq-cmsf-01 §4.1.1.3 (Scheme) が許容するのは cenc と cbcs だけであり、
+    cbc1 / cens は同 draft の Table 3 にない。
+    """
+    catalog = Catalog()
+
+    with pytest.raises(ValueError, match="unknown CMSF content protection scheme 'cbc1'"):
+        catalog.add_content_protection(
+            ContentProtection(
+                "cp-0",
+                ["11111111-1111-1111-1111-111111111111"],
+                "cbc1",
+                DrmSystem("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"),
+            )
+        )
+
+
+def test_catalog_rejects_a_content_protection_ref_id_without_an_entry() -> None:
+    """
+    root に登録の無い contentProtectionRefIDs を指すトラックを encode 時に拒否する
+    ことを確認する。
+
+    draft-ietf-moq-cmsf-01 §4.1.2 (Content Protection Reference IDs): track の
+    contentProtectionRefIDs は同じカタログの contentProtections の refID を指す。
+    """
+    catalog = Catalog()
+    video = Track("video", "cmaf", True)
+    video.init_ref = "init"
+    video.content_protection_ref_ids = ["cp-missing"]
+    catalog.add_track(video)
+    catalog.add_init_data(InitData("init", "AAAA"))
+
+    with pytest.raises(
+        ValueError,
+        match="references contentProtectionRefIDs 'cp-missing'",
+    ):
+        catalog.encode()
+
+
+def test_catalog_requires_a_cert_url_for_fairplay() -> None:
+    """
+    FairPlay の systemID を持つ Content Protection に certURL が無い場合を encode 時に
+    拒否することを確認する。
+
+    draft-ietf-moq-cmsf-01 §4.1.1.4.3 (Certificate URL): サーバー証明書を要求する DRM
+    システムでは certURL が必須であり、仕様が名指しする FairPlay のシステム ID は
+    CMSF_FAIRPLAY_SYSTEM_ID である (同 Table 4)。
+    """
+    catalog = Catalog()
+    catalog.add_content_protection(
+        ContentProtection(
+            "cp-0",
+            ["11111111-1111-1111-1111-111111111111"],
+            "cbcs",
+            DrmSystem(msf.CMSF_FAIRPLAY_SYSTEM_ID),
+        )
+    )
+    video = Track("video", "cmaf", True)
+    video.init_ref = "init"
+    video.content_protection_ref_ids = ["cp-0"]
+    catalog.add_track(video)
+    catalog.add_init_data(InitData("init", "AAAA"))
+
+    with pytest.raises(ValueError, match="with the FairPlay systemID MUST have certURL"):
+        catalog.encode()
+
+
 def test_catalog_rejects_event_type_outside_an_event_timeline() -> None:
     """
     packaging が eventtimeline でないトラックの eventType を encode 時に拒否することを確認する。
@@ -900,6 +1035,41 @@ def test_delta_update_clone_overrides_an_inherited_attribute() -> None:
 
     assert catalog.tracks[1]["label"] == "low"
     assert catalog.tracks[0]["label"] == "main"
+
+
+def test_delta_update_clone_overrides_content_protection_ref_ids() -> None:
+    """
+    複製で再定義した content_protection_ref_ids が親の値を上書きすることを確認する。
+
+    draft-ietf-moq-cmsf-01 §4.1.2 (Content Protection Reference IDs): clone の断片でも
+    contentProtectionRefIDs を指定でき、省略した場合は親から継承する
+    (draft-ietf-moq-msf-02 §5.1.6 (Delta update))。
+    """
+    catalog = Catalog()
+    for ref_id in ("cp-0", "cp-1"):
+        catalog.add_content_protection(
+            ContentProtection(
+                ref_id,
+                ["11111111-1111-1111-1111-111111111111"],
+                "cenc",
+                DrmSystem("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"),
+            )
+        )
+    parent = Track("video", "cmaf", True)
+    parent.init_ref = "init"
+    parent.content_protection_ref_ids = ["cp-0"]
+    catalog.add_track(parent)
+    catalog.add_init_data(InitData("init", "AAAA"))
+
+    clone = CloneTrack("video-low", "video")
+    clone.content_protection_ref_ids = ["cp-1"]
+    delta = DeltaUpdate()
+    delta.clone_tracks([clone])
+
+    catalog.apply_delta_update(delta)
+
+    assert catalog.tracks[1]["contentProtectionRefIDs"] == ["cp-1"]
+    assert catalog.tracks[0]["contentProtectionRefIDs"] == ["cp-0"]
 
 
 def test_delta_update_finds_a_track_by_the_catalog_namespace() -> None:
