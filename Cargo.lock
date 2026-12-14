@@ -568,7 +568,7 @@ checksum = "7db6788a921e17a85903bddd18464d99c79d5fb3b6cf5193b90373a075fa35c0"
 [[package]]
 name = "shiguredo_moqt"
 version = "2026.0.0"
-source = "git+https://github.com/shiguredo/moqt-rs.git?branch=develop#c6f35c63e0ddf85d4d755bcc1524baeaee7fe8fb"
+source = "git+https://github.com/shiguredo/moqt-rs.git?branch=develop#9c2be5eca27364478fe0526fd1666da0e434f98a"
 dependencies = [
  "aws-lc-rs",
  "base64ct",
