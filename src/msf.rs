@@ -72,7 +72,7 @@ fn json_member(
 
 /// draft-ietf-moq-msf-02 §5.2.4 (Packaging) の packaging 文字列を `MsfPackaging` へ変換する。
 ///
-/// 許容値は `loc` / `mediatimeline` / `eventtimeline` / `moqlog` / `moqmetrics` /
+/// 仕様上の値は `loc` / `mediatimeline` / `eventtimeline` / `moqlog` / `moqmetrics` /
 /// `catalog` / `cmaf` / `locmaf` である。`catalog` は draft-ietf-moq-msf-02
 /// §5.2.4 (Packaging)、`cmaf` は draft-ietf-moq-cmsf-01 §3.5.1 (CMAF packaging
 /// type)、`locmaf` は draft-einarsson-moq-locmaf-02 §5 (Catalog Signaling) が
@@ -85,10 +85,12 @@ fn packaging_from_string(value: &str) -> PyResult<MsfPackaging> {
         "moqlog" => Ok(MsfPackaging::MoqLog),
         "moqmetrics" => Ok(MsfPackaging::MoqMetrics),
         "catalog" => Ok(MsfPackaging::Catalog),
-        "cmaf" => Ok(MsfPackaging::Cmaf),
+        // moqt-rs の JSON デコーダと同じく、Shaka Player が扱う旧称も受け付ける。
+        // どちらも Cmaf に変換することで、書き出すときは必ず正式な `cmaf` になる。
+        "cmaf" | "chunk-per-object" => Ok(MsfPackaging::Cmaf),
         "locmaf" => Ok(MsfPackaging::Locmaf),
         other => Err(PyValueError::new_err(format!(
-            "unknown MSF packaging '{other}': expected one of loc / mediatimeline / eventtimeline / moqlog / moqmetrics / catalog / cmaf / locmaf"
+            "unknown MSF packaging '{other}': expected one of loc / mediatimeline / eventtimeline / moqlog / moqmetrics / catalog / cmaf / chunk-per-object / locmaf"
         ))),
     }
 }
@@ -252,9 +254,8 @@ impl Catalog {
 
     /// トラックを `tracks` へ追加する。
     ///
-    /// draft の MUST に照らした検証は encode 時に行う。`packaging` が draft
-    /// §5.2.4 の許容値でない場合と、トラックのフィールドの型が合わない場合は
-    /// この時点で `ValueError` になる。
+    /// draft の MUST に照らした検証は encode 時に行う。`packaging` が未知の値の
+    /// 場合と、トラックのフィールドの型が合わない場合はこの時点で `ValueError` になる。
     fn add_track(&mut self, track: &Bound<'_, Track>) -> PyResult<()> {
         let track = track.borrow().to_inner(track.py())?;
         self.inner.tracks.push(track);
@@ -1148,8 +1149,10 @@ impl RemoveTrack {
 /// `moqmetrics` / `catalog` / `cmaf` / `locmaf` のいずれかである。`catalog` は
 /// draft-ietf-moq-msf-02 §5.2.4 (Packaging)、`cmaf` は draft-ietf-moq-cmsf-01
 /// §3.5.1 (CMAF packaging type)、`locmaf` は draft-einarsson-moq-locmaf-02
-/// §5 (Catalog Signaling) が追加した値である。それ以外の値を
-/// [`Catalog::add_track`] や [`DeltaUpdate::add_tracks`] へ渡すと `ValueError` になる。
+/// §5 (Catalog Signaling) が追加した値である。Shaka Player との互換性のため、
+/// 旧称 `chunk-per-object` も受け付け、カタログや delta 更新には `cmaf` として
+/// 書き出す。それ以外の値を [`Catalog::add_track`] や [`DeltaUpdate::add_tracks`]
+/// へ渡すと `ValueError` になる。
 /// `locmaf` のトラックは `packaging_metadata` に `version` キーが必須であり、
 /// ない場合は encode 時に `ValueError` になる (同 §5)。
 /// draft の MUST 違反 (eventType と packaging の組み合わせ、targetLatency と buffers の

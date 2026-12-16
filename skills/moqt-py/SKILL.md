@@ -174,6 +174,7 @@ print(msf.MediaTimeline.decode(encoded, compression=msf.COMPRESSION_GZIP).entrie
 - カタログとタイムラインの encode / decode は `compression` 引数を取る。値は MSF_COMPRESSION property の値 (`COMPRESSION_NONE` または `COMPRESSION_GZIP`) であり、gzip の magic byte による自動判定は行わない
 - メディア PTS は i64 であり、負値を扱える
 - `Track` と `CloneTrack` は CMSF-01 の SAP type (`max_grp_sap_starting_type` / `max_obj_sap_starting_type`) と Content Protection の参照 (`content_protection_ref_ids`) を持ち、`packaging` は `catalog` / `cmaf` / `locmaf` も扱える。`locmaf` のトラックは `packaging_metadata` に `version` キーが必須である
+- カタログと delta 更新の読み込み時や `Track` / `CloneTrack` の取り込み時には、`packaging` の旧称 `chunk-per-object` も受け付ける。書き出す値は `cmaf` になる
 - Content Protection は `ContentProtection` / `DrmSystem` / `DrmUrl` で組み立て、`Catalog.add_content_protection(...)` で root の `contentProtections` へ登録する。保護されたトラックの `content_protection_ref_ids` は登録済みの `ref_id` を指す必要がある。`scheme` は `cenc` または `cbcs` であり、FairPlay の `system_id` には `cert_url` が必須である (draft-ietf-moq-cmsf-01 §4.1)
 - Track 識別子 (`namespace--track`) の相互変換: `parse_name()` / `serialize_name()`、構成要素は `parse_namespace()` / `serialize_namespace()` / `parse_track_name()` / `serialize_track_name()`。`moqt.c4m.AuthorizationContext` が要求する `tns` / `tn` はこの表現である
 - そのほか `parse_msf_fragment()` / `parse_fragment_pairs()` / `resolve_catalog_variables()` / `resolve_timeline_template()`

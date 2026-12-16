@@ -68,6 +68,10 @@ print(decoded.timestamp, decoded.timescale, decoded.video_frame_marking)
 MSF (MOQT Streaming Format) のカタログとタイムラインの codec。カタログは draft の MUST に
 照らして検証され、違反は `ValueError` になる。
 
+CMAF のトラックには `packaging` に `cmaf` を指定する。Shaka Player との互換性のため、
+カタログや delta 更新の読み込みと組み立てでは旧称 `chunk-per-object` も受け付ける。
+書き出すときは `cmaf` に正規化する。
+
 ```python
 from moqt import msf
 

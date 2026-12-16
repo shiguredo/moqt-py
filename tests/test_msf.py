@@ -579,7 +579,7 @@ def test_builders_repr_use_python_bool_notation() -> None:
 
 def test_catalog_rejects_an_unknown_packaging() -> None:
     """
-    draft が定めない packaging を持つトラックの追加を拒否することを確認する。
+    未知の packaging を持つトラックの追加を拒否することを確認する。
 
     draft-ietf-moq-msf-02 §5.2.4 (Packaging) Table 4 が許容値を定める。
     """
@@ -620,6 +620,38 @@ def test_catalog_accepts_catalog_and_cmaf_packaging() -> None:
         },
         {"name": "sub", "packaging": "catalog", "isLive": True},
     ]
+
+
+def test_catalog_decodes_chunk_per_object_as_cmaf() -> None:
+    """
+    旧称で配信されたカタログを読み込み、正式な packaging で書き出すことを確認する。
+
+    moqt-rs の d6dfac4 は Shaka Player との互換性のために `chunk-per-object` を
+    受け付ける。出力には draft-ietf-moq-cmsf-01 §3.5.1 が定める `cmaf` を使う。
+    """
+    catalog = Catalog.decode(
+        b'{"version":"draft-02","tracks":[{"name":"video","packaging":"chunk-per-object",'
+        b'"isLive":true,"initRef":"init"}],'
+        b'"initDataList":[{"id":"init","type":"inline","data":"AAAA"}]}'
+    )
+
+    assert catalog.tracks[0]["packaging"] == "cmaf"
+    assert json.loads(catalog.encode())["tracks"][0]["packaging"] == "cmaf"
+
+
+def test_catalog_normalizes_chunk_per_object_on_add() -> None:
+    """
+    JSON を経由せずに追加したトラックでも、旧称を `cmaf` に正規化することを確認する。
+
+    `Track` の変換は moqt-rs の JSON デコーダを通らないため、受理する値を揃える。
+    """
+    catalog = Catalog()
+    track = Track("video", "chunk-per-object", True)
+    track.init_ref = "init"
+    catalog.add_track(track)
+    catalog.add_init_data(InitData("init", "AAAA"))
+
+    assert json.loads(catalog.encode())["tracks"][0]["packaging"] == "cmaf"
 
 
 def test_catalog_accepts_locmaf_packaging() -> None:
@@ -1037,6 +1069,20 @@ def test_delta_update_clone_overrides_an_inherited_attribute() -> None:
     assert catalog.tracks[0]["label"] == "main"
 
 
+def test_delta_update_normalizes_chunk_per_object_on_clone() -> None:
+    """
+    複製時に旧称で上書きした packaging も `cmaf` で書き出すことを確認する。
+
+    `CloneTrack` は省略した属性を親から継承するので、`Track` とは変換処理が異なる。
+    """
+    clone = CloneTrack("video-low", "video")
+    clone.packaging = "chunk-per-object"
+    delta = DeltaUpdate()
+    delta.clone_tracks([clone])
+
+    assert json.loads(delta.encode())["deltaUpdate"][0]["tracks"][0]["packaging"] == "cmaf"
+
+
 def test_delta_update_clone_overrides_content_protection_ref_ids() -> None:
     """
     複製で再定義した content_protection_ref_ids が親の値を上書きすることを確認する。
@@ -1104,7 +1150,7 @@ def test_delta_update_rejects_an_empty_operation_list_on_encode() -> None:
 
 def test_delta_update_rejects_an_unknown_packaging() -> None:
     """
-    draft が定めない packaging を持つトラックの追加を拒否することを確認する。
+    未知の packaging を持つトラックの追加を拒否することを確認する。
 
     (draft-ietf-moq-msf-02 §5.2.4 (Packaging) Table 4)
     """
