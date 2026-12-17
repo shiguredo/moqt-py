@@ -129,8 +129,8 @@ mod _native {
     #[pymodule_export]
     use crate::msf::{
         Accessibility, AuthInfo, Buffers, Catalog, CloneTrack, ContentProtection, DeltaUpdate,
-        DrmSystem, DrmUrl, EventTimeline, InitData, MediaTimeline, RemoveTrack, Template, Track,
-        Uri, parse_fragment_pairs, parse_msf_fragment, parse_name, parse_namespace,
+        DrmSystem, DrmUrl, Emsg, EventTimeline, InitData, MediaTimeline, RemoveTrack, Template,
+        Track, Uri, parse_fragment_pairs, parse_msf_fragment, parse_name, parse_namespace,
         parse_track_name, resolve_catalog_variables, resolve_timeline_template, serialize_name,
         serialize_namespace, serialize_track_name,
     };

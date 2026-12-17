@@ -14,6 +14,7 @@ from moqt.msf import (
     DeltaUpdate,
     DrmSystem,
     DrmUrl,
+    Emsg,
     EventTimeline,
     InitData,
     MediaTimeline,
@@ -591,12 +592,12 @@ def test_catalog_rejects_an_unknown_packaging() -> None:
 
 def test_catalog_accepts_catalog_and_cmaf_packaging() -> None:
     """
-    CMSF-01 が追加した packaging と SAP type を往復できることを確認する。
+    カタログと CMAF の packaging、SAP type を往復できることを確認する。
 
     `catalog` は draft-ietf-moq-msf-02 §5.2.4 (Packaging)、`cmaf` は
-    draft-ietf-moq-cmsf-01 §3.5.1 (CMAF packaging type) の値である。cmaf の track は
+    draft-ietf-moq-cmsf-02 §3.7.1 (CMAF packaging type) の値である。cmaf の track は
     initRef を必須とし、SAP type は Group が 1〜2、Object が 1 以上である
-    (draft-ietf-moq-cmsf-01 §3.1 / §3.5.2)。
+    (draft-ietf-moq-cmsf-02 §3.1 / §3.7.4)。
     """
     catalog = Catalog()
     cmaf = Track("video", "cmaf", True)
@@ -622,12 +623,153 @@ def test_catalog_accepts_catalog_and_cmaf_packaging() -> None:
     ]
 
 
+def test_cmaf_video_accepts_a_video_config_track_property() -> None:
+    """
+    CMAF の映像トラックで初期化データを Track property から参照できることを確認する。
+
+    draft-ietf-moq-cmsf-02 §3.1 は inline に加えて、role が video のときは
+    VIDEO_CONFIG (0x0D) を、audio のときは AUDIO_CONFIG (0x0F) を許す。
+    """
+    catalog = Catalog()
+    catalog.add_init_data(InitData("init", "0x0D", kind="track-property"))
+    track = Track("video", "cmaf", True)
+    track.init_ref = "init"
+    track.role = "video"
+    track.codec = "av01"
+    track.bitrate = 1_000_000
+    track.framerate = 30.0
+    catalog.add_track(track)
+
+    decoded = Catalog.decode(catalog.encode())
+
+    assert decoded.tracks[0]["initRef"] == "init"
+    assert decoded.init_data_list == [{"id": "init", "type": "track-property", "data": "0x0D"}]
+
+
+def test_cmaf_video_requires_framerate() -> None:
+    """CMSF-02 §3.7.2 Table 3 は role が video のトラックに framerate を要求する。"""
+    catalog = Catalog()
+    catalog.add_init_data(InitData("init", "AAAA"))
+    track = Track("video", "cmaf", True)
+    track.init_ref = "init"
+    track.role = "video"
+    track.codec = "av01"
+    track.bitrate = 1_000_000
+    catalog.add_track(track)
+
+    with pytest.raises(ValueError, match="role 'video' MUST specify framerate"):
+        catalog.encode()
+
+
+def test_cmaf_alt_group_requires_the_same_stream_mapping() -> None:
+    """
+    同じ altGroup の CMAF トラックで streamMapping が異なる場合を拒否することを確認する。
+
+    draft-ietf-moq-cmsf-02 §3.5 / §3.7.3 では省略時の値は group なので、
+    片方だけ object を指定した場合も不一致になる。
+    """
+    catalog = Catalog()
+    catalog.add_init_data(InitData("init", "AAAA"))
+    for name, metadata in (("high", None), ("low", "streamMapping=object")):
+        track = Track(name, "cmaf", True)
+        track.init_ref = "init"
+        track.alt_group = 1
+        track.packaging_metadata = metadata
+        catalog.add_track(track)
+
+    with pytest.raises(ValueError, match="altGroup 1 MUST use the same streamMapping"):
+        catalog.encode()
+
+
+def test_emsg_distinguishes_an_absent_value_from_an_empty_value() -> None:
+    """CMSF-02 §3.7.5.1 では value の省略は任意の値に、空文字列は空文字列だけに一致する。"""
+    any_value = Emsg("urn:example:cue")
+    empty = Emsg("urn:example:cue", "")
+    start = Emsg("urn:example:cue", "start")
+
+    assert any_value.matches("urn:example:cue", "start")
+    assert not any_value.matches("urn:example:other", "start")
+    assert empty.matches("urn:example:cue", "")
+    assert not empty.matches("urn:example:cue", "start")
+    assert start.matches("urn:example:cue", "start")
+    assert not start.matches("urn:example:cue", "end")
+
+
+def test_cmaf_emsg_round_trips_and_can_be_overridden_on_clone() -> None:
+    """
+    CMSF-02 §3.7.5.1 の emsg をカタログと delta 更新で往復できることを確認する。
+
+    clone の断片で emsg を省略した場合だけ親の宣言を継承する。明示した場合は
+    親の宣言に追記せず、配列全体を置き換える (draft-ietf-moq-msf-02 §5.1.6)。
+    """
+    catalog = Catalog()
+    catalog.add_init_data(InitData("init", "AAAA"))
+    parent = Track("video", "cmaf", True)
+    parent.init_ref = "init"
+    parent.emsg = [Emsg("urn:example:cue"), Emsg("urn:example:other", "")]
+    catalog.add_track(parent)
+    decoded = Catalog.decode(catalog.encode())
+    assert decoded.tracks[0]["emsg"] == [
+        {"schemeIdUri": "urn:example:cue"},
+        {"schemeIdUri": "urn:example:other", "value": ""},
+    ]
+
+    clone = CloneTrack("low", "video")
+    clone.emsg = [Emsg("urn:example:cue", "start")]
+    delta = DeltaUpdate()
+    delta.clone_tracks([CloneTrack("high", "video"), clone])
+    decoded.apply_delta_update(DeltaUpdate.decode(delta.encode()))
+
+    assert decoded.tracks[1]["emsg"] == decoded.tracks[0]["emsg"]
+    assert decoded.tracks[2]["emsg"] == [{"schemeIdUri": "urn:example:cue", "value": "start"}]
+
+
+@pytest.mark.parametrize(
+    ("entries", "reason"),
+    [
+        ([], "empty array"),
+        ([Emsg("urn:example:cue", "a"), Emsg("urn:example:cue", "a")], "overlapping entries"),
+        ([Emsg("urn:example:cue"), Emsg("urn:example:cue", "a")], "overlapping entries"),
+    ],
+)
+def test_cmaf_rejects_empty_or_overlapping_emsg(entries: list[Emsg], reason: str) -> None:
+    """CMSF-02 §3.7.5.1 は空配列と同じイベントに一致する複数の宣言を禁止する。"""
+    catalog = Catalog()
+    catalog.add_init_data(InitData("init", "AAAA"))
+    track = Track("video", "cmaf", True)
+    track.init_ref = "init"
+    track.emsg = entries
+    catalog.add_track(track)
+
+    with pytest.raises(ValueError, match=reason):
+        catalog.encode()
+
+
+def test_non_cmaf_track_ignores_emsg_on_decode_but_rejects_it_on_encode() -> None:
+    """
+    CMSF-02 §3.7.5.1 の emsg は cmaf 専用である。moqt-rs は他の packaging では
+    受信した宣言を未知のフィールドとして扱うが、送信側での指定は拒否する。
+    """
+    decoded = Catalog.parse(
+        '{"version":"draft-02","tracks":[{"name":"video","packaging":"loc","isLive":true,'
+        '"emsg":[{"schemeIdUri":"urn:example:cue"}]}]}'
+    )
+    assert "emsg" not in decoded.tracks[0]
+
+    catalog = Catalog()
+    track = Track("video", "loc", True)
+    track.emsg = [Emsg("urn:example:cue")]
+    catalog.add_track(track)
+    with pytest.raises(ValueError, match="MUST NOT have emsg"):
+        catalog.encode()
+
+
 def test_catalog_decodes_chunk_per_object_as_cmaf() -> None:
     """
     旧称で配信されたカタログを読み込み、正式な packaging で書き出すことを確認する。
 
     moqt-rs の d6dfac4 は Shaka Player との互換性のために `chunk-per-object` を
-    受け付ける。出力には draft-ietf-moq-cmsf-01 §3.5.1 が定める `cmaf` を使う。
+    受け付ける。出力には draft-ietf-moq-cmsf-02 §3.7.1 が定める `cmaf` を使う。
     """
     catalog = Catalog.decode(
         b'{"version":"draft-02","tracks":[{"name":"video","packaging":"chunk-per-object",'
@@ -711,12 +853,12 @@ def test_catalog_rejects_locmaf_without_a_version() -> None:
 
 def test_catalog_accepts_content_protection() -> None:
     """
-    CMSF-01 の Content Protection を組み立てて往復できることを確認する。
+    CMSF-02 の Content Protection を組み立てて往復できることを確認する。
 
-    draft-ietf-moq-cmsf-01 §4.1.1 (Content Protections): root の contentProtections は
-    refID / defaultKID / scheme / drmSystem を持ち、drmSystem は任意の laURL / certURL /
-    pssh を持つ。§4.1.1.4.2: URL object は任意の type キーを持つ。
-    §4.1.2 (Content Protection Reference IDs): 保護された track は
+    draft-ietf-moq-cmsf-02 §5.2.1 (Content Protections): root の contentProtections は
+    refID / defaultKID / scheme / drmSystem を持つ。§5.2.1.4.4 / §5.2.1.4.6 で
+    drmSystem に任意の authzURL と robustness が加わった。
+    §5.2.2 (Content Protection Reference IDs): 保護された track は
     contentProtectionRefIDs で entry を参照する。
     この仕様は draft 由来であり、将来変更される可能性がある。
     """
@@ -730,6 +872,8 @@ def test_catalog_accepts_content_protection() -> None:
                 "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed",
                 la_url=DrmUrl("https://license.example.com/widevine", kind="license"),
                 pssh="AAAAHGZ0eXBjbWYy",
+                authz_url=DrmUrl("https://auth.example.com/authorize", kind="token"),
+                robustness="HW_SECURE_ALL",
             ),
         )
     )
@@ -753,6 +897,8 @@ def test_catalog_accepts_content_protection() -> None:
                     "type": "license",
                 },
                 "pssh": "AAAAHGZ0eXBjbWYy",
+                "authzURL": {"url": "https://auth.example.com/authorize", "type": "token"},
+                "robustness": "HW_SECURE_ALL",
             },
         }
     ]
@@ -771,12 +917,50 @@ def test_catalog_accepts_content_protection() -> None:
     assert Catalog.decode(plain.encode()).content_protections == []
 
 
+def test_clearkey_system_id_differs_from_the_common_pssh_system_id() -> None:
+    """CMSF-02 §5.4 ではカタログの DRM システムと PSSH の形式で別の UUID を使う。"""
+    assert msf.CMSF_CLEARKEY_SYSTEM_ID == "e2719d58-a985-b3c9-781a-b030af78d30e"
+    assert msf.CMSF_COMMON_SYSTEM_ID == "1077efec-c0b2-4d02-ace3-3c1e52e2fb4b"
+
+
+def test_drm_system_keeps_pssh_as_the_fourth_positional_argument() -> None:
+    """
+    CMSF-02 §5.2.1.4 では authzURL が PSSH の前にあるが、既存の呼び出しで
+    第 4 引数の PSSH が認可サーバーの URL と解釈されないことを確認する。
+    """
+    drm = DrmSystem(msf.CMSF_CLEARKEY_SYSTEM_ID, None, None, "AAAA")
+    assert drm.pssh == "AAAA"
+    assert drm.authz_url is None
+    assert drm.robustness is None
+
+    # 認可情報を含み得る URL も PSSH もログに残さない。
+    drm.authz_url = DrmUrl("https://auth.example.com/authorize")
+    assert "auth.example.com" not in repr(drm)
+    assert "AAAA" not in repr(drm)
+
+
+def test_catalog_rejects_an_empty_authorization_url() -> None:
+    """CMSF-02 §5.2.1.4.4 の authzURL も laURL や certURL と同じく空の URL を拒否する。"""
+    catalog = Catalog()
+    catalog.add_content_protection(
+        ContentProtection(
+            "cp-0",
+            ["11111111-1111-1111-1111-111111111111"],
+            "cenc",
+            DrmSystem(msf.CMSF_CLEARKEY_SYSTEM_ID, authz_url=DrmUrl("")),
+        )
+    )
+
+    with pytest.raises(ValueError, match="drmSystem URL MUST NOT be empty"):
+        catalog.encode()
+
+
 def test_catalog_rejects_an_unknown_content_protection_scheme() -> None:
     """
     CMSF が許容しない保護スキームを追加時に拒否することを確認する。
 
-    draft-ietf-moq-cmsf-01 §4.1.1.3 (Scheme) が許容するのは cenc と cbcs だけであり、
-    cbc1 / cens は同 draft の Table 3 にない。
+    draft-ietf-moq-cmsf-02 §5.2.1.3 (Scheme) が許容するのは cenc と cbcs だけであり、
+    cbc1 / cens は同 draft の Table 10 にない。
     """
     catalog = Catalog()
 
@@ -796,7 +980,7 @@ def test_catalog_rejects_a_content_protection_ref_id_without_an_entry() -> None:
     root に登録の無い contentProtectionRefIDs を指すトラックを encode 時に拒否する
     ことを確認する。
 
-    draft-ietf-moq-cmsf-01 §4.1.2 (Content Protection Reference IDs): track の
+    draft-ietf-moq-cmsf-02 §5.2.2 (Content Protection Reference IDs): track の
     contentProtectionRefIDs は同じカタログの contentProtections の refID を指す。
     """
     catalog = Catalog()
@@ -818,9 +1002,9 @@ def test_catalog_requires_a_cert_url_for_fairplay() -> None:
     FairPlay の systemID を持つ Content Protection に certURL が無い場合を encode 時に
     拒否することを確認する。
 
-    draft-ietf-moq-cmsf-01 §4.1.1.4.3 (Certificate URL): サーバー証明書を要求する DRM
+    draft-ietf-moq-cmsf-02 §5.2.1.4.3 (Certificate URL): サーバー証明書を要求する DRM
     システムでは certURL が必須であり、仕様が名指しする FairPlay のシステム ID は
-    CMSF_FAIRPLAY_SYSTEM_ID である (同 Table 4)。
+    CMSF_FAIRPLAY_SYSTEM_ID である (同 Table 12)。
     """
     catalog = Catalog()
     catalog.add_content_protection(
@@ -838,6 +1022,23 @@ def test_catalog_requires_a_cert_url_for_fairplay() -> None:
     catalog.add_init_data(InitData("init", "AAAA"))
 
     with pytest.raises(ValueError, match="with the FairPlay systemID MUST have certURL"):
+        catalog.encode()
+
+
+def test_sap_type_timeline_requires_exactly_one_media_track_name() -> None:
+    """CMSF-02 §3.8.2 により、SAP Type timeline の depends に複数の名前は指定できない。"""
+    catalog = Catalog()
+    catalog.add_init_data(InitData("init", "AAAA"))
+    for name in ("high", "low"):
+        track = Track(name, "cmaf", True)
+        track.init_ref = "init"
+        catalog.add_track(track)
+    timeline = Track("sap", "eventtimeline", True)
+    timeline.event_type = "org.ietf.moq.cmsf.sap"
+    timeline.depends = ["high", "low"]
+    catalog.add_track(timeline)
+
+    with pytest.raises(ValueError, match="depends containing exactly one media track name"):
         catalog.encode()
 
 
@@ -1087,7 +1288,7 @@ def test_delta_update_clone_overrides_content_protection_ref_ids() -> None:
     """
     複製で再定義した content_protection_ref_ids が親の値を上書きすることを確認する。
 
-    draft-ietf-moq-cmsf-01 §4.1.2 (Content Protection Reference IDs): clone の断片でも
+    draft-ietf-moq-cmsf-02 §5.2.2 (Content Protection Reference IDs): clone の断片でも
     contentProtectionRefIDs を指定でき、省略した場合は親から継承する
     (draft-ietf-moq-msf-02 §5.1.6 (Delta update))。
     """

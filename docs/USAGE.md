@@ -99,6 +99,37 @@ Track 識別子 (`namespace--track`) の相互変換 (`parse_name` / `serialize_
 MSF_COMPRESSION による gzip 圧縮にも対応する。メディア PTS は i64 であり負値を扱える。
 詳細は [SKILL.md](../skills/moqt-py/SKILL.md) を参照。
 
+### CMAF トラックのイベントと初期化データ
+
+`Track.emsg` に、そのトラックが運ぶ可能性のある Event Message box を宣言できる。
+`Emsg` の `value` を省略すると同じ `scheme_id_uri` のすべての値に、`""` を指定すると
+空文字列だけに一致する。宣言は受信側へのヒントであり、宣言にないイベントも届き得る。
+
+```python
+from moqt import msf
+
+catalog = msf.Catalog()
+catalog.add_init_data(msf.InitData("init", "0x0D", kind="track-property"))
+video = msf.Track("video", "cmaf", True)
+video.init_ref = "init"
+video.role = "video"
+video.codec = "av01"
+video.bitrate = 1_000_000
+video.framerate = 30.0
+video.emsg = [msf.Emsg("urn:example:cue", "start")]
+catalog.add_track(video)
+print(msf.Catalog.decode(catalog.encode()).tracks[0]["emsg"])
+```
+
+`cmaf` の `init_ref` には `inline` の初期化データを使える。上の例のように
+`track-property` を参照する場合は、`role` が `video` なら `0x0D`、`audio` なら
+`0x0F` を指定する。同じ `alt_group` に属する CMAF トラックでは `packaging_metadata` の
+`streamMapping` を `group` (既定値) または `object` に統一する。
+
+コンテンツを保護する場合は、`DrmSystem` に認可サーバーの `authz_url` (`DrmUrl`) と
+DRM システムが要求する `robustness` (文字列) も指定できる。ClearKey では `system_id` に
+`msf.CMSF_CLEARKEY_SYSTEM_ID` を使う。`msf.CMSF_COMMON_SYSTEM_ID` は共通形式の PSSH box 用である。
+
 ## moqt.c4m
 
 C4M (Common Access Token for MoQ) のトークンと DPoP proof の codec。署名と検証には

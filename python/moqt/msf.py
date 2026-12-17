@@ -12,7 +12,10 @@ delta 更新の適用を担う。
 ``DeltaUpdate`` の各メソッドがそれらを取り込む。追加した内容が draft の MUST に
 違反する場合は encode 時に ``ValueError`` になる。
 
-Content Protection (draft-ietf-moq-cmsf-01 §4.1) の DRM 記述は ``ContentProtection`` /
+``cmaf`` のトラックで配信する可能性があるイベントは、``Track.emsg`` や
+``CloneTrack.emsg`` に ``Emsg`` のリストで指定する (draft-ietf-moq-cmsf-02 §3.7.5.1)。
+
+Content Protection (draft-ietf-moq-cmsf-02 §5.2) の DRM 記述は ``ContentProtection`` /
 ``DrmSystem`` / ``DrmUrl`` で組み立て、``Catalog.add_content_protection`` で root へ
 登録する。トラックは ``content_protection_ref_ids`` でその ``ref_id`` を参照する。
 
@@ -41,6 +44,7 @@ from moqt._native import (
     DeltaUpdate,
     DrmSystem,
     DrmUrl,
+    Emsg,
     EventTimeline,
     InitData,
     MediaTimeline,
@@ -63,9 +67,15 @@ from moqt._native import (
 MSF_VERSION: str = _native.MSF_VERSION
 """このライブラリが対応する MSF のバージョン (draft-ietf-moq-msf-02 §5.1.1)。"""
 
+CMSF_CLEARKEY_SYSTEM_ID: str = _native.CMSF_CLEARKEY_SYSTEM_ID
+"""カタログの ``DrmSystem.system_id`` に指定する ClearKey の ID (draft-ietf-moq-cmsf-02 §5.4)。"""
+
+CMSF_COMMON_SYSTEM_ID: str = _native.CMSF_COMMON_SYSTEM_ID
+"""ClearKey で使う共通形式の PSSH box のシステム ID (draft-ietf-moq-cmsf-02 §5.4)。"""
+
 CMSF_FAIRPLAY_SYSTEM_ID: str = _native.CMSF_FAIRPLAY_SYSTEM_ID
-"""FairPlay Streaming の DRM システム ID (draft-ietf-moq-cmsf-01 Table 4)。
-この ID の Content Protection エントリは ``cert_url`` が必須である (同 §4.1.1.4.3)。"""
+"""FairPlay Streaming の DRM システム ID (draft-ietf-moq-cmsf-02 Table 12)。
+この ID の Content Protection エントリは ``cert_url`` が必須である (同 §5.2.1.4.3)。"""
 
 CATALOG_TRACK_NAME: bytes = _native.MSF_CATALOG_TRACK_NAME
 """カタログを配信する Track 名 (draft-ietf-moq-msf-02 §5 (Catalog))。"""
@@ -80,6 +90,8 @@ COMPRESSION_GZIP: int = _native.COMPRESSION_GZIP
 
 __all__ = [
     "CATALOG_TRACK_NAME",
+    "CMSF_CLEARKEY_SYSTEM_ID",
+    "CMSF_COMMON_SYSTEM_ID",
     "CMSF_FAIRPLAY_SYSTEM_ID",
     "COMPRESSION_GZIP",
     "COMPRESSION_NONE",
@@ -93,6 +105,7 @@ __all__ = [
     "DeltaUpdate",
     "DrmSystem",
     "DrmUrl",
+    "Emsg",
     "EventTimeline",
     "InitData",
     "MediaTimeline",

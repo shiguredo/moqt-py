@@ -14,12 +14,12 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
 use shiguredo_moqt::msf::{
-    self, CMSF_FAIRPLAY_SYSTEM_ID, CmsfContentProtection, CmsfDrmSystem, CmsfDrmUrl, CmsfScheme,
-    MSF_CATALOG_TRACK_NAME, MSF_VERSION, MsfAccessibility, MsfAuthInfo, MsfBuffers, MsfCatalog,
-    MsfCatalogDocument, MsfCloneTrack, MsfCompression, MsfDeltaOperation, MsfDeltaUpdate,
-    MsfDependency, MsfEventIndex, MsfEventTimeline, MsfEventTimelineEntry, MsfInitData,
-    MsfInitDataKind, MsfMediaTimeline, MsfMediaTimelineEntry, MsfPackaging, MsfRemoveTrack,
-    MsfTemplate, MsfTrack, uri,
+    self, CMSF_CLEARKEY_SYSTEM_ID, CMSF_COMMON_SYSTEM_ID, CMSF_FAIRPLAY_SYSTEM_ID,
+    CmsfContentProtection, CmsfDrmSystem, CmsfDrmUrl, CmsfEmsg, CmsfScheme, MSF_CATALOG_TRACK_NAME,
+    MSF_VERSION, MsfAccessibility, MsfAuthInfo, MsfBuffers, MsfCatalog, MsfCatalogDocument,
+    MsfCloneTrack, MsfCompression, MsfDeltaOperation, MsfDeltaUpdate, MsfDependency, MsfEventIndex,
+    MsfEventTimeline, MsfEventTimelineEntry, MsfInitData, MsfInitDataKind, MsfMediaTimeline,
+    MsfMediaTimelineEntry, MsfPackaging, MsfRemoveTrack, MsfTemplate, MsfTrack, uri,
 };
 use shiguredo_moqt::name;
 
@@ -74,7 +74,7 @@ fn json_member(
 ///
 /// 仕様上の値は `loc` / `mediatimeline` / `eventtimeline` / `moqlog` / `moqmetrics` /
 /// `catalog` / `cmaf` / `locmaf` である。`catalog` は draft-ietf-moq-msf-02
-/// §5.2.4 (Packaging)、`cmaf` は draft-ietf-moq-cmsf-01 §3.5.1 (CMAF packaging
+/// §5.2.4 (Packaging)、`cmaf` は draft-ietf-moq-cmsf-02 §3.7.1 (CMAF packaging
 /// type)、`locmaf` は draft-einarsson-moq-locmaf-02 §5 (Catalog Signaling) が
 /// 追加した値である。この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
 fn packaging_from_string(value: &str) -> PyResult<MsfPackaging> {
@@ -282,11 +282,11 @@ impl Catalog {
     }
 
     /// Content Protection を `contentProtections` へ追加する
-    /// (draft-ietf-moq-cmsf-01 §4.1.1 (Content Protections))。
+    /// (draft-ietf-moq-cmsf-02 §5.2.1 (Content Protections))。
     ///
     /// 保護されたトラックの `content_protection_ref_ids` が指す `ref_id` をここで
     /// 登録する。登録の無い id を指すトラックは encode 時に `ValueError` になる。
-    /// delta 更新の root には置けないため、delta 更新では使えない (同 §4.1.1 / MSF-02 §5.3)。
+    /// delta 更新の root には置けないため、delta 更新では使えない (同 §5.2.1 / MSF-02 §5.3)。
     fn add_content_protection(
         &mut self,
         content_protection: &Bound<'_, ContentProtection>,
@@ -357,7 +357,7 @@ impl Catalog {
     }
 
     /// Content Protection の一覧
-    /// (draft-ietf-moq-cmsf-01 §4.1.1 (Content Protections))。
+    /// (draft-ietf-moq-cmsf-02 §5.2.1 (Content Protections))。
     ///
     /// draft のフィールド名を持つ辞書のリストとして返す。空のときは空のリストになる。
     #[getter]
@@ -806,11 +806,67 @@ impl Accessibility {
     }
 }
 
+/// CMAF トラックが運び得る Event Message box の宣言
+/// (draft-ietf-moq-cmsf-02 §3.7.5.1 (Inband event messages))。
+/// [`Track::emsg`] や [`CloneTrack::emsg`] に設定する。宣言は受信側へのヒントであり、
+/// 宣言に一致しないイベントもトラックに現れ得る。
+#[pyclass(name = "Emsg", get_all, set_all, eq)]
+#[derive(PartialEq)]
+pub(crate) struct Emsg {
+    /// Event Message box の `scheme_id_uri` と照合する URI。
+    pub scheme_id_uri: String,
+    /// 同じ URI の任意の値に一致させる場合は `None`、空文字列だけなら `""` を指定する。
+    pub value: Option<String>,
+}
+
+impl Emsg {
+    fn to_inner(&self) -> CmsfEmsg {
+        CmsfEmsg {
+            scheme_id_uri: self.scheme_id_uri.clone(),
+            value: self.value.clone(),
+        }
+    }
+}
+
+#[pymethods]
+impl Emsg {
+    /// Event Message box の宣言を組み立てる。
+    #[new]
+    #[pyo3(signature = (scheme_id_uri, value = None))]
+    fn new(scheme_id_uri: String, value: Option<String>) -> Self {
+        Self {
+            scheme_id_uri,
+            value,
+        }
+    }
+
+    /// Event Message box の `scheme_id_uri` と `value` が宣言に一致するか判定する。
+    fn matches(&self, scheme_id_uri: &str, value: &str) -> bool {
+        self.to_inner().matches(scheme_id_uri, value)
+    }
+
+    fn __repr__(&self) -> String {
+        format!("Emsg(scheme_id_uri={})", self.scheme_id_uri)
+    }
+}
+
+/// clone で継承を表す省略と、検証で拒否する空配列を区別して変換する。
+fn emsg_from_python(py: Python<'_>, entries: Option<&[Py<Emsg>]>) -> Option<Vec<CmsfEmsg>> {
+    entries.map(|entries| {
+        entries
+            .iter()
+            .map(|entry| entry.borrow(py).to_inner())
+            .collect()
+    })
+}
+
 /// MSF の初期化データエントリ (draft-ietf-moq-msf-02 §5.1.7 (Initialization Data List))。
 ///
 /// [`Catalog::add_init_data`] で登録する。`kind` は `inline` (Base64 [RFC 4648] で
 /// 符号化した初期化データ) / `track-property` / `object-property` のいずれかである
-/// (draft-ietf-moq-msf-02 §5.1.7 (Initialization Data List) / draft-ietf-moq-cmsf-01 §3.1)。
+/// (draft-ietf-moq-msf-02 §5.1.7 (Initialization Data List))。`cmaf` では `inline` のほか、
+/// role が `video` なら `0x0D`、`audio` なら `0x0F` の `track-property` も使える
+/// (draft-ietf-moq-cmsf-02 §3.1)。
 /// この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
 #[pyclass(name = "InitData", get_all, set_all)]
 pub(crate) struct InitData {
@@ -875,17 +931,17 @@ impl InitData {
     }
 }
 
-/// DRM システムの URL (draft-ietf-moq-cmsf-01 §4.1.1.4.2〜§4.1.1.4.4)。
+/// DRM システムの URL (draft-ietf-moq-cmsf-02 §5.2.1.4.2〜§5.2.1.4.4)。
 ///
 /// `url` は必須で、`kind` は JSON key `type` に対応する任意の値である。
-/// [`DrmSystem`] の `la_url` と `cert_url` が持つ。
+/// [`DrmSystem`] の `la_url` / `cert_url` / `authz_url` に設定する。
 ///
 /// この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
 #[pyclass(name = "DrmUrl", get_all, set_all)]
 pub(crate) struct DrmUrl {
     /// URL。
     pub url: String,
-    /// JSON key `type`。ライセンスサーバーや証明書サーバーの種別を表す。
+    /// JSON key `type`。ライセンス、証明書、認可の各サーバーの種別を表す。
     pub kind: Option<String>,
 }
 
@@ -929,10 +985,10 @@ impl DrmUrl {
 }
 
 /// Content Protection の DRM システム記述
-/// (draft-ietf-moq-cmsf-01 §4.1.1.4 (DRM System))。
+/// (draft-ietf-moq-cmsf-02 §5.2.1.4 (DRM System))。
 ///
 /// `system_id` は必須の UUID 文字列である。`pssh` は Base64 の PSSH box であり、
-/// FairPlay の `system_id` を持つ entry は `cert_url` が必須である (同 §4.1.1.4.3)。
+/// FairPlay の `system_id` を持つ entry は `cert_url` が必須である (同 §5.2.1.4.3)。
 ///
 /// この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
 #[pyclass(name = "DrmSystem", get_all, set_all)]
@@ -945,6 +1001,10 @@ pub(crate) struct DrmSystem {
     pub cert_url: Option<Py<DrmUrl>>,
     /// Base64 の PSSH box。
     pub pssh: Option<String>,
+    /// 認可サーバーの URL (`authzURL`)。
+    pub authz_url: Option<Py<DrmUrl>>,
+    /// DRM システムが要求する最低限の堅牢性のレベル。値の解釈はシステムごとに異なる。
+    pub robustness: Option<String>,
 }
 
 impl DrmSystem {
@@ -955,6 +1015,8 @@ impl DrmSystem {
             la_url: self.la_url.as_ref().map(|url| url.borrow(py).to_inner()),
             cert_url: self.cert_url.as_ref().map(|url| url.borrow(py).to_inner()),
             pssh: self.pssh.clone(),
+            authz_url: self.authz_url.as_ref().map(|url| url.borrow(py).to_inner()),
+            robustness: self.robustness.clone(),
         }
     }
 }
@@ -963,18 +1025,29 @@ impl DrmSystem {
 impl DrmSystem {
     /// DRM システム記述を組み立てる。
     #[new]
-    #[pyo3(signature = (system_id, la_url = None, cert_url = None, pssh = None))]
+    #[pyo3(signature = (
+        system_id,
+        la_url = None,
+        cert_url = None,
+        pssh = None,
+        authz_url = None,
+        robustness = None,
+    ))]
     fn new(
         system_id: String,
         la_url: Option<Py<DrmUrl>>,
         cert_url: Option<Py<DrmUrl>>,
         pssh: Option<String>,
+        authz_url: Option<Py<DrmUrl>>,
+        robustness: Option<String>,
     ) -> Self {
         Self {
             system_id,
             la_url,
             cert_url,
             pssh,
+            authz_url,
+            robustness,
         }
     }
 
@@ -1000,10 +1073,10 @@ impl DrmSystem {
 }
 
 /// カタログ root の Content Protection エントリ
-/// (draft-ietf-moq-cmsf-01 §4.1.1 (Content Protections))。
+/// (draft-ietf-moq-cmsf-02 §5.2.1 (Content Protections))。
 ///
 /// `ref_id` はカタログ内で一意であり、`default_kids` は 1 件以上必要である。
-/// `scheme` は `cenc` または `cbcs` である (同 §4.1.1.3)。トラックは
+/// `scheme` は `cenc` または `cbcs` である (同 §5.2.1.3)。トラックは
 /// `content_protection_ref_ids` でこのエントリの `ref_id` を参照する。
 /// [`Catalog::add_content_protection`] で登録する。
 ///
@@ -1034,8 +1107,8 @@ impl ContentProtection {
 
 /// 保護スキームの文字列を `CmsfScheme` へ変換する。
 ///
-/// draft-ietf-moq-cmsf-01 §4.1.1.3 (Scheme) が許容するのは `cenc` と `cbcs` だけである。
-/// `cbc1` / `cens` は同 draft の Table 3 にないため扱わない。
+/// draft-ietf-moq-cmsf-02 §5.2.1.3 (Scheme) が許容するのは `cenc` と `cbcs` だけである。
+/// `cbc1` / `cens` は同 draft の Table 10 にないため扱わない。
 fn cmsf_scheme_from_string(value: &str) -> PyResult<CmsfScheme> {
     match value {
         "cenc" => Ok(CmsfScheme::Cenc),
@@ -1147,14 +1220,16 @@ impl RemoveTrack {
 ///
 /// `packaging` は `loc` / `mediatimeline` / `eventtimeline` / `moqlog` /
 /// `moqmetrics` / `catalog` / `cmaf` / `locmaf` のいずれかである。`catalog` は
-/// draft-ietf-moq-msf-02 §5.2.4 (Packaging)、`cmaf` は draft-ietf-moq-cmsf-01
-/// §3.5.1 (CMAF packaging type)、`locmaf` は draft-einarsson-moq-locmaf-02
+/// draft-ietf-moq-msf-02 §5.2.4 (Packaging)、`cmaf` は draft-ietf-moq-cmsf-02
+/// §3.7.1 (CMAF packaging type)、`locmaf` は draft-einarsson-moq-locmaf-02
 /// §5 (Catalog Signaling) が追加した値である。Shaka Player との互換性のため、
 /// 旧称 `chunk-per-object` も受け付け、カタログや delta 更新には `cmaf` として
 /// 書き出す。それ以外の値を [`Catalog::add_track`] や [`DeltaUpdate::add_tracks`]
 /// へ渡すと `ValueError` になる。
 /// `locmaf` のトラックは `packaging_metadata` に `version` キーが必須であり、
 /// ない場合は encode 時に `ValueError` になる (同 §5)。
+/// `cmaf` のトラックでは `init_ref` と `role` ごとの必須項目を指定し、同じ `alt_group` 内で
+/// `streamMapping` を揃える (draft-ietf-moq-cmsf-02 §3.1 / §3.7.2 / §3.7.3)。
 /// draft の MUST 違反 (eventType と packaging の組み合わせ、targetLatency と buffers の
 /// 共存、mediatimeline / eventtimeline の depends と mimeType など) は encode 時に
 /// `ValueError` になる。
@@ -1253,20 +1328,23 @@ pub(crate) struct Track {
     pub auth_info: Option<Vec<Py<AuthInfo>>>,
     /// accessibility 記述子 (draft-ietf-moq-msf-02 §5.2.44 (Accessibility))。
     pub accessibility: Vec<Py<Accessibility>>,
-    /// Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。
+    /// Group が始まる最大 SAP type (draft-ietf-moq-cmsf-02 §3.7.4.1)。
     ///
     /// cmaf / locmaf でのみ使う。
     pub max_grp_sap_starting_type: Option<u64>,
-    /// Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。
+    /// Object が始まる最大 SAP type (draft-ietf-moq-cmsf-02 §3.7.4.2)。
     ///
     /// cmaf / locmaf でのみ使う。
     pub max_obj_sap_starting_type: Option<u64>,
     /// Content Protection の参照 ID 一覧
-    /// (draft-ietf-moq-cmsf-01 §4.1.2 (Content Protection Reference IDs))。
+    /// (draft-ietf-moq-cmsf-02 §5.2.2 (Content Protection Reference IDs))。
     ///
     /// 保護された track が root の `contentProtections` の entry を `ref_id` で参照する。
     /// cmaf / locmaf の track でのみ使う。`None` は平文である。
     pub content_protection_ref_ids: Option<Vec<String>>,
+    /// `cmaf` のトラックが運び得るイベントの宣言 (draft-ietf-moq-cmsf-02 §3.7.5.1)。
+    /// 指定する場合は 1 件以上必要で、同じイベントに一致する宣言を複数指定できない。
+    pub emsg: Option<Vec<Py<Emsg>>>,
 }
 
 impl Track {
@@ -1318,6 +1396,7 @@ impl Track {
             max_grp_sap_starting_type: None,
             max_obj_sap_starting_type: None,
             content_protection_ref_ids: None,
+            emsg: None,
         }
     }
 
@@ -1389,6 +1468,7 @@ impl Track {
             max_grp_sap_starting_type: self.max_grp_sap_starting_type,
             max_obj_sap_starting_type: self.max_obj_sap_starting_type,
             content_protection_ref_ids: self.content_protection_ref_ids.clone(),
+            emsg: emsg_from_python(py, self.emsg.as_deref()),
         })
     }
 }
@@ -1529,20 +1609,23 @@ pub(crate) struct CloneTrack {
     pub auth_info: Option<Vec<Py<AuthInfo>>>,
     /// accessibility 記述子 (draft-ietf-moq-msf-02 §5.2.44 (Accessibility))。
     pub accessibility: Option<Vec<Py<Accessibility>>>,
-    /// Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。
+    /// Group が始まる最大 SAP type (draft-ietf-moq-cmsf-02 §3.7.4.1)。
     ///
     /// cmaf / locmaf でのみ使う。
     pub max_grp_sap_starting_type: Option<u64>,
-    /// Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。
+    /// Object が始まる最大 SAP type (draft-ietf-moq-cmsf-02 §3.7.4.2)。
     ///
     /// cmaf / locmaf でのみ使う。
     pub max_obj_sap_starting_type: Option<u64>,
     /// Content Protection の参照 ID 一覧
-    /// (draft-ietf-moq-cmsf-01 §4.1.2 (Content Protection Reference IDs))。
+    /// (draft-ietf-moq-cmsf-02 §5.2.2 (Content Protection Reference IDs))。
     ///
     /// 省略した場合は親トラックから継承する。packaging を省略した断片では、継承の解決後
     /// まで空配列かどうかの判断を保留する。cmaf / locmaf のトラックでのみ使う。
     pub content_protection_ref_ids: Option<Vec<String>>,
+    /// `cmaf` のトラックが運び得るイベントの宣言 (draft-ietf-moq-cmsf-02 §3.7.5.1)。
+    /// 省略すると親トラックの宣言を継承し、指定すると宣言全体を置き換える。
+    pub emsg: Option<Vec<Py<Emsg>>>,
 }
 
 impl CloneTrack {
@@ -1596,6 +1679,7 @@ impl CloneTrack {
             max_grp_sap_starting_type: None,
             max_obj_sap_starting_type: None,
             content_protection_ref_ids: None,
+            emsg: None,
         }
     }
 
@@ -1672,6 +1756,7 @@ impl CloneTrack {
             max_grp_sap_starting_type: self.max_grp_sap_starting_type,
             max_obj_sap_starting_type: self.max_obj_sap_starting_type,
             content_protection_ref_ids: self.content_protection_ref_ids.clone(),
+            emsg: emsg_from_python(py, self.emsg.as_deref()),
         })
     }
 }
@@ -2231,7 +2316,10 @@ pub(crate) fn register_constants(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // MSF_COMPRESSION property の値 (draft-ietf-moq-msf-02 §12.1.2 (Table 14))
     module.add("COMPRESSION_NONE", MsfCompression::None.value())?;
     module.add("COMPRESSION_GZIP", MsfCompression::Gzip.value())?;
-    // FairPlay Streaming の DRM システム ID (draft-ietf-moq-cmsf-01 Table 4)
+    // FairPlay Streaming の DRM システム ID (draft-ietf-moq-cmsf-02 Table 12)
     module.add("CMSF_FAIRPLAY_SYSTEM_ID", CMSF_FAIRPLAY_SYSTEM_ID)?;
+    // ClearKey は DRM システムの識別と共通形式の PSSH に異なる ID を使う (同 §5.4)。
+    module.add("CMSF_CLEARKEY_SYSTEM_ID", CMSF_CLEARKEY_SYSTEM_ID)?;
+    module.add("CMSF_COMMON_SYSTEM_ID", CMSF_COMMON_SYSTEM_ID)?;
     Ok(())
 }

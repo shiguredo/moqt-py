@@ -169,13 +169,16 @@ encoded = timeline.encode(compression=msf.COMPRESSION_GZIP)
 print(msf.MediaTimeline.decode(encoded, compression=msf.COMPRESSION_GZIP).entries)
 ```
 
-- 型: `Catalog` / `Track` / `CloneTrack` / `RemoveTrack` / `DeltaUpdate` / `MediaTimeline` / `EventTimeline` / `Uri` / `Template` / `InitData` / `Buffers` / `Accessibility` / `AuthInfo` / `ContentProtection` / `DrmSystem` / `DrmUrl`
-- 定数: `MSF_VERSION` / `CATALOG_TRACK_NAME` (カタログは `catalog` という Track 名で配信する) / `COMPRESSION_NONE` / `COMPRESSION_GZIP` (MSF_COMPRESSION property の値) / `CMSF_FAIRPLAY_SYSTEM_ID` (FairPlay の DRM システム ID)
+- 型: `Catalog` / `Track` / `CloneTrack` / `RemoveTrack` / `DeltaUpdate` / `MediaTimeline` / `EventTimeline` / `Uri` / `Template` / `InitData` / `Buffers` / `Accessibility` / `AuthInfo` / `Emsg` / `ContentProtection` / `DrmSystem` / `DrmUrl`
+- 定数: `MSF_VERSION` / `CATALOG_TRACK_NAME` (カタログは `catalog` という Track 名で配信する) / `COMPRESSION_NONE` / `COMPRESSION_GZIP` (MSF_COMPRESSION property の値) / `CMSF_FAIRPLAY_SYSTEM_ID` / `CMSF_CLEARKEY_SYSTEM_ID` (DRM システム ID) / `CMSF_COMMON_SYSTEM_ID` (共通形式の PSSH box 用の ID)
 - カタログとタイムラインの encode / decode は `compression` 引数を取る。値は MSF_COMPRESSION property の値 (`COMPRESSION_NONE` または `COMPRESSION_GZIP`) であり、gzip の magic byte による自動判定は行わない
 - メディア PTS は i64 であり、負値を扱える
-- `Track` と `CloneTrack` は CMSF-01 の SAP type (`max_grp_sap_starting_type` / `max_obj_sap_starting_type`) と Content Protection の参照 (`content_protection_ref_ids`) を持ち、`packaging` は `catalog` / `cmaf` / `locmaf` も扱える。`locmaf` のトラックは `packaging_metadata` に `version` キーが必須である
+- `Track` と `CloneTrack` は CMSF-02 の SAP type (`max_grp_sap_starting_type` / `max_obj_sap_starting_type`) と Content Protection の参照 (`content_protection_ref_ids`) を持ち、`packaging` は `catalog` / `cmaf` / `locmaf` も扱える。`locmaf` のトラックは `packaging_metadata` に `version` キーが必須である
+- `cmaf` の `init_ref` は `inline` または `track-property` (映像の `video` は `0x0D`、音声の `audio` は `0x0F`) を参照する。同じ `alt_group` の CMAF トラックでは `packaging_metadata` の `streamMapping` を `group` (既定値) または `object` に揃える
+- `cmaf` の `Track.emsg` と `CloneTrack.emsg` には `Emsg(scheme_id_uri, value=None)` のリストを指定する。空配列や一致範囲の重複は不可。`Emsg.matches(scheme_id_uri, value)` は宣言の `value` が `None` なら同じ URI の任意の値に、`""` なら空文字列だけに一致する。clone で省略すると親の宣言を継承する
+- SAP Type timeline (`event_type="org.ietf.moq.cmsf.sap"`) の `depends` には対象のメディアトラック名を 1 つだけ指定する
 - カタログと delta 更新の読み込み時や `Track` / `CloneTrack` の取り込み時には、`packaging` の旧称 `chunk-per-object` も受け付ける。書き出す値は `cmaf` になる
-- Content Protection は `ContentProtection` / `DrmSystem` / `DrmUrl` で組み立て、`Catalog.add_content_protection(...)` で root の `contentProtections` へ登録する。保護されたトラックの `content_protection_ref_ids` は登録済みの `ref_id` を指す必要がある。`scheme` は `cenc` または `cbcs` であり、FairPlay の `system_id` には `cert_url` が必須である (draft-ietf-moq-cmsf-01 §4.1)
+- Content Protection は `ContentProtection` / `DrmSystem` / `DrmUrl` で組み立て、`Catalog.add_content_protection(...)` で root の `contentProtections` へ登録する。保護されたトラックの `content_protection_ref_ids` は登録済みの `ref_id` を指す必要がある。`scheme` は `cenc` または `cbcs` であり、FairPlay の `system_id` には `cert_url` が必須である。`DrmSystem` は認可サーバーの `authz_url` (`DrmUrl`) と `robustness` (文字列) も受け付ける (draft-ietf-moq-cmsf-02 §5.2)
 - Track 識別子 (`namespace--track`) の相互変換: `parse_name()` / `serialize_name()`、構成要素は `parse_namespace()` / `serialize_namespace()` / `parse_track_name()` / `serialize_track_name()`。`moqt.c4m.AuthorizationContext` が要求する `tns` / `tn` はこの表現である
 - そのほか `parse_msf_fragment()` / `parse_fragment_pairs()` / `resolve_catalog_variables()` / `resolve_timeline_template()`
 
@@ -467,6 +470,7 @@ asyncio.run(main())
 - MOQT: draft-ietf-moq-transport-23
 - LOC: draft-ietf-moq-loc-05
 - MSF: draft-ietf-moq-msf-02
+- CMSF のカタログ: draft-ietf-moq-cmsf-02
 - C4M: draft-ietf-moq-c4m-02
 - CBOR / COSE / CWT: RFC 8949 / RFC 9052 / RFC 8392
 - DPoP: draft-nandakumar-moq-generic-dpop-proof-00

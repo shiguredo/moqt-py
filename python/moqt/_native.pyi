@@ -750,11 +750,11 @@ class Catalog:
     def add_content_protection(self, /, content_protection: ContentProtection) -> None:
         """
         Content Protection を `contentProtections` へ追加する
-        (draft-ietf-moq-cmsf-01 §4.1.1 (Content Protections))。
+        (draft-ietf-moq-cmsf-02 §5.2.1 (Content Protections))。
         
         保護されたトラックの `content_protection_ref_ids` が指す `ref_id` をここで
         登録する。登録の無い id を指すトラックは encode 時に `ValueError` になる。
-        delta 更新の root には置けないため、delta 更新では使えない (同 §4.1.1 / MSF-02 §5.3)。
+        delta 更新の root には置けないため、delta 更新では使えない (同 §5.2.1 / MSF-02 §5.3)。
         """
     def add_init_data(self, /, init_data: InitData) -> None:
         """
@@ -798,7 +798,7 @@ class Catalog:
     def content_protections(self, /) -> Any:
         """
         Content Protection の一覧
-        (draft-ietf-moq-cmsf-01 §4.1.1 (Content Protections))。
+        (draft-ietf-moq-cmsf-02 §5.2.1 (Content Protections))。
         
         draft のフィールド名を持つ辞書のリストとして返す。空のときは空のリストになる。
         """
@@ -1230,7 +1230,7 @@ class CloneTrack:
     def content_protection_ref_ids(self, /) -> list[str] |None:
         """
         Content Protection の参照 ID 一覧
-        (draft-ietf-moq-cmsf-01 §4.1.2 (Content Protection Reference IDs))。
+        (draft-ietf-moq-cmsf-02 §5.2.2 (Content Protection Reference IDs))。
         
         省略した場合は親トラックから継承する。packaging を省略した断片では、継承の解決後
         まで空配列かどうかの判断を保留する。cmaf / locmaf のトラックでのみ使う。
@@ -1239,7 +1239,7 @@ class CloneTrack:
     def content_protection_ref_ids(self, /, value: Sequence[str] |None) -> None:
         """
         Content Protection の参照 ID 一覧
-        (draft-ietf-moq-cmsf-01 §4.1.2 (Content Protection Reference IDs))。
+        (draft-ietf-moq-cmsf-02 §5.2.2 (Content Protection Reference IDs))。
         
         省略した場合は親トラックから継承する。packaging を省略した断片では、継承の解決後
         まで空配列かどうかの判断を保留する。cmaf / locmaf のトラックでのみ使う。
@@ -1275,6 +1275,18 @@ class CloneTrack:
     def display_width(self, /, value: int |None) -> None:
         """
         表示幅 (px) (draft-ietf-moq-msf-02 §5.2.31 (Display width))。
+        """
+    @property
+    def emsg(self, /) -> list[Emsg] |None:
+        """
+        `cmaf` のトラックが運び得るイベントの宣言 (draft-ietf-moq-cmsf-02 §3.7.5.1)。
+        省略すると親トラックの宣言を継承し、指定すると宣言全体を置き換える。
+        """
+    @emsg.setter
+    def emsg(self, /, value: Sequence[Emsg] |None) -> None:
+        """
+        `cmaf` のトラックが運び得るイベントの宣言 (draft-ietf-moq-cmsf-02 §3.7.5.1)。
+        省略すると親トラックの宣言を継承し、指定すると宣言全体を置き換える。
         """
     @property
     def encryption_scheme(self, /) -> str |None:
@@ -1399,28 +1411,28 @@ class CloneTrack:
     @property
     def max_grp_sap_starting_type(self, /) -> int |None:
         """
-        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。
+        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-02 §3.7.4.1)。
         
         cmaf / locmaf でのみ使う。
         """
     @max_grp_sap_starting_type.setter
     def max_grp_sap_starting_type(self, /, value: int |None) -> None:
         """
-        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。
+        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-02 §3.7.4.1)。
         
         cmaf / locmaf でのみ使う。
         """
     @property
     def max_obj_sap_starting_type(self, /) -> int |None:
         """
-        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。
+        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-02 §3.7.4.2)。
         
         cmaf / locmaf でのみ使う。
         """
     @max_obj_sap_starting_type.setter
     def max_obj_sap_starting_type(self, /, value: int |None) -> None:
         """
-        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。
+        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-02 §3.7.4.2)。
         
         cmaf / locmaf でのみ使う。
         """
@@ -1714,10 +1726,10 @@ class Confirmation:
 class ContentProtection:
     """
     カタログ root の Content Protection エントリ
-    (draft-ietf-moq-cmsf-01 §4.1.1 (Content Protections))。
+    (draft-ietf-moq-cmsf-02 §5.2.1 (Content Protections))。
     
     `ref_id` はカタログ内で一意であり、`default_kids` は 1 件以上必要である。
-    `scheme` は `cenc` または `cbcs` である (同 §4.1.1.3)。トラックは
+    `scheme` は `cenc` または `cbcs` である (同 §5.2.1.3)。トラックは
     `content_protection_ref_ids` でこのエントリの `ref_id` を参照する。
     [`Catalog::add_content_protection`] で登録する。
     
@@ -2527,21 +2539,31 @@ class DpopVerification:
 class DrmSystem:
     """
     Content Protection の DRM システム記述
-    (draft-ietf-moq-cmsf-01 §4.1.1.4 (DRM System))。
+    (draft-ietf-moq-cmsf-02 §5.2.1.4 (DRM System))。
     
     `system_id` は必須の UUID 文字列である。`pssh` は Base64 の PSSH box であり、
-    FairPlay の `system_id` を持つ entry は `cert_url` が必須である (同 §4.1.1.4.3)。
+    FairPlay の `system_id` を持つ entry は `cert_url` が必須である (同 §5.2.1.4.3)。
     
     この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
     """
     def __eq__(self, other: object, /) -> bool: ...
-    def __new__(cls, /, system_id: str, la_url: DrmUrl |None = None, cert_url: DrmUrl |None = None, pssh: str |None = None) -> DrmSystem:
+    def __new__(cls, /, system_id: str, la_url: DrmUrl |None = None, cert_url: DrmUrl |None = None, pssh: str |None = None, authz_url: DrmUrl |None = None, robustness: str |None = None) -> DrmSystem:
         """
         DRM システム記述を組み立てる。
         """
     def __repr__(self, /) -> str:
         """
         PSSH は DRM 固有の初期化データであり、値を出さずにバイト長だけを表示する。
+        """
+    @property
+    def authz_url(self, /) -> DrmUrl |None:
+        """
+        認可サーバーの URL (`authzURL`)。
+        """
+    @authz_url.setter
+    def authz_url(self, /, value: DrmUrl |None) -> None:
+        """
+        認可サーバーの URL (`authzURL`)。
         """
     @property
     def cert_url(self, /) -> DrmUrl |None:
@@ -2574,6 +2596,16 @@ class DrmSystem:
         Base64 の PSSH box。
         """
     @property
+    def robustness(self, /) -> str |None:
+        """
+        DRM システムが要求する最低限の堅牢性のレベル。値の解釈はシステムごとに異なる。
+        """
+    @robustness.setter
+    def robustness(self, /, value: str |None) -> None:
+        """
+        DRM システムが要求する最低限の堅牢性のレベル。値の解釈はシステムごとに異なる。
+        """
+    @property
     def system_id(self, /) -> str:
         """
         DRM システム ID (UUID の 8-4-4-4-12 表記)。
@@ -2587,10 +2619,10 @@ class DrmSystem:
 @final
 class DrmUrl:
     """
-    DRM システムの URL (draft-ietf-moq-cmsf-01 §4.1.1.4.2〜§4.1.1.4.4)。
+    DRM システムの URL (draft-ietf-moq-cmsf-02 §5.2.1.4.2〜§5.2.1.4.4)。
     
     `url` は必須で、`kind` は JSON key `type` に対応する任意の値である。
-    [`DrmSystem`] の `la_url` と `cert_url` が持つ。
+    [`DrmSystem`] の `la_url` / `cert_url` / `authz_url` に設定する。
     
     この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
     """
@@ -2606,12 +2638,12 @@ class DrmUrl:
     @property
     def kind(self, /) -> str |None:
         """
-        JSON key `type`。ライセンスサーバーや証明書サーバーの種別を表す。
+        JSON key `type`。ライセンス、証明書、認可の各サーバーの種別を表す。
         """
     @kind.setter
     def kind(self, /, value: str |None) -> None:
         """
-        JSON key `type`。ライセンスサーバーや証明書サーバーの種別を表す。
+        JSON key `type`。ライセンス、証明書、認可の各サーバーの種別を表す。
         """
     @property
     def url(self, /) -> str:
@@ -2622,6 +2654,46 @@ class DrmUrl:
     def url(self, /, value: str) -> None:
         """
         URL。
+        """
+
+@final
+class Emsg:
+    """
+    CMAF トラックが運び得る Event Message box の宣言
+    (draft-ietf-moq-cmsf-02 §3.7.5.1 (Inband event messages))。
+    [`Track::emsg`] や [`CloneTrack::emsg`] に設定する。宣言は受信側へのヒントであり、
+    宣言に一致しないイベントもトラックに現れ得る。
+    """
+    def __eq__(self, value: object, /) -> bool: ...
+    def __ne__(self, value: object, /) -> bool: ...
+    def __new__(cls, /, scheme_id_uri: str, value: str |None = None) -> Emsg:
+        """
+        Event Message box の宣言を組み立てる。
+        """
+    def __repr__(self, /) -> str: ...
+    def matches(self, /, scheme_id_uri: str, value: str) -> bool:
+        """
+        Event Message box の `scheme_id_uri` と `value` が宣言に一致するか判定する。
+        """
+    @property
+    def scheme_id_uri(self, /) -> str:
+        """
+        Event Message box の `scheme_id_uri` と照合する URI。
+        """
+    @scheme_id_uri.setter
+    def scheme_id_uri(self, /, value: str) -> None:
+        """
+        Event Message box の `scheme_id_uri` と照合する URI。
+        """
+    @property
+    def value(self, /) -> str |None:
+        """
+        同じ URI の任意の値に一致させる場合は `None`、空文字列だけなら `""` を指定する。
+        """
+    @value.setter
+    def value(self, /, value: str |None) -> None:
+        """
+        同じ URI の任意の値に一致させる場合は `None`、空文字列だけなら `""` を指定する。
         """
 
 @final
@@ -2860,7 +2932,9 @@ class InitData:
     
     [`Catalog::add_init_data`] で登録する。`kind` は `inline` (Base64 [RFC 4648] で
     符号化した初期化データ) / `track-property` / `object-property` のいずれかである
-    (draft-ietf-moq-msf-02 §5.1.7 (Initialization Data List) / draft-ietf-moq-cmsf-01 §3.1)。
+    (draft-ietf-moq-msf-02 §5.1.7 (Initialization Data List))。`cmaf` では `inline` のほか、
+    role が `video` なら `0x0D`、`audio` なら `0x0F` の `track-property` も使える
+    (draft-ietf-moq-cmsf-02 §3.1)。
     この仕様は draft 由来であり、将来の改訂で変更される可能性がある。
     """
     def __eq__(self, other: object, /) -> bool: ...
@@ -4773,14 +4847,16 @@ class Track:
     
     `packaging` は `loc` / `mediatimeline` / `eventtimeline` / `moqlog` /
     `moqmetrics` / `catalog` / `cmaf` / `locmaf` のいずれかである。`catalog` は
-    draft-ietf-moq-msf-02 §5.2.4 (Packaging)、`cmaf` は draft-ietf-moq-cmsf-01
-    §3.5.1 (CMAF packaging type)、`locmaf` は draft-einarsson-moq-locmaf-02
+    draft-ietf-moq-msf-02 §5.2.4 (Packaging)、`cmaf` は draft-ietf-moq-cmsf-02
+    §3.7.1 (CMAF packaging type)、`locmaf` は draft-einarsson-moq-locmaf-02
     §5 (Catalog Signaling) が追加した値である。Shaka Player との互換性のため、
     旧称 `chunk-per-object` も受け付け、カタログや delta 更新には `cmaf` として
     書き出す。それ以外の値を [`Catalog::add_track`] や [`DeltaUpdate::add_tracks`]
     へ渡すと `ValueError` になる。
     `locmaf` のトラックは `packaging_metadata` に `version` キーが必須であり、
     ない場合は encode 時に `ValueError` になる (同 §5)。
+    `cmaf` のトラックでは `init_ref` と `role` ごとの必須項目を指定し、同じ `alt_group` 内で
+    `streamMapping` を揃える (draft-ietf-moq-cmsf-02 §3.1 / §3.7.2 / §3.7.3)。
     draft の MUST 違反 (eventType と packaging の組み合わせ、targetLatency と buffers の
     共存、mediatimeline / eventtimeline の depends と mimeType など) は encode 時に
     `ValueError` になる。
@@ -4913,7 +4989,7 @@ class Track:
     def content_protection_ref_ids(self, /) -> list[str] |None:
         """
         Content Protection の参照 ID 一覧
-        (draft-ietf-moq-cmsf-01 §4.1.2 (Content Protection Reference IDs))。
+        (draft-ietf-moq-cmsf-02 §5.2.2 (Content Protection Reference IDs))。
         
         保護された track が root の `contentProtections` の entry を `ref_id` で参照する。
         cmaf / locmaf の track でのみ使う。`None` は平文である。
@@ -4922,7 +4998,7 @@ class Track:
     def content_protection_ref_ids(self, /, value: Sequence[str] |None) -> None:
         """
         Content Protection の参照 ID 一覧
-        (draft-ietf-moq-cmsf-01 §4.1.2 (Content Protection Reference IDs))。
+        (draft-ietf-moq-cmsf-02 §5.2.2 (Content Protection Reference IDs))。
         
         保護された track が root の `contentProtections` の entry を `ref_id` で参照する。
         cmaf / locmaf の track でのみ使う。`None` は平文である。
@@ -4958,6 +5034,18 @@ class Track:
     def display_width(self, /, value: int |None) -> None:
         """
         表示幅 (px) (draft-ietf-moq-msf-02 §5.2.31 (Display width))。
+        """
+    @property
+    def emsg(self, /) -> list[Emsg] |None:
+        """
+        `cmaf` のトラックが運び得るイベントの宣言 (draft-ietf-moq-cmsf-02 §3.7.5.1)。
+        指定する場合は 1 件以上必要で、同じイベントに一致する宣言を複数指定できない。
+        """
+    @emsg.setter
+    def emsg(self, /, value: Sequence[Emsg] |None) -> None:
+        """
+        `cmaf` のトラックが運び得るイベントの宣言 (draft-ietf-moq-cmsf-02 §3.7.5.1)。
+        指定する場合は 1 件以上必要で、同じイベントに一致する宣言を複数指定できない。
         """
     @property
     def encryption_scheme(self, /) -> str |None:
@@ -5082,28 +5170,28 @@ class Track:
     @property
     def max_grp_sap_starting_type(self, /) -> int |None:
         """
-        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。
+        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-02 §3.7.4.1)。
         
         cmaf / locmaf でのみ使う。
         """
     @max_grp_sap_starting_type.setter
     def max_grp_sap_starting_type(self, /, value: int |None) -> None:
         """
-        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.1)。
+        Group が始まる最大 SAP type (draft-ietf-moq-cmsf-02 §3.7.4.1)。
         
         cmaf / locmaf でのみ使う。
         """
     @property
     def max_obj_sap_starting_type(self, /) -> int |None:
         """
-        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。
+        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-02 §3.7.4.2)。
         
         cmaf / locmaf でのみ使う。
         """
     @max_obj_sap_starting_type.setter
     def max_obj_sap_starting_type(self, /, value: int |None) -> None:
         """
-        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-01 §3.5.2.2)。
+        Object が始まる最大 SAP type (draft-ietf-moq-cmsf-02 §3.7.4.2)。
         
         cmaf / locmaf でのみ使う。
         """
