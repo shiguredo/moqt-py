@@ -42,6 +42,25 @@ def test_client_rejects_an_invalid_connection_uri(url: str, expected_error: str)
         Client(url=url)
 
 
+def test_client_rejects_a_url_longer_than_the_limit() -> None:
+    """
+    接続先 URL が上限 (8,192 バイト) を超える場合は構築時に拒否することを確認する。
+
+    moqt-rs の `MAX_MOQT_URL_LENGTH` は GOAWAY の New Session URI の上限と同じ値であり、
+    長大な URL で authority / path / fragment の分解に時間とメモリを使わないよう
+    解析の先頭で長さを検証する
+    (draft-ietf-moq-transport-23 §9.2 (GOAWAY) / §6.1 (MOQT URI Scheme))。
+    """
+    prefix = "moqt://example.com/"
+    max_url = prefix + "a" * (8192 - len(prefix))
+
+    # 上限ちょうどの URL は受理される
+    assert Client(url=max_url).transport is Transport.WebTransportOverHTTP3
+    # 上限を 1 バイト超える URL は実値を出さずに長さ超過として拒否される
+    with pytest.raises(ValueError, match="URL is too long"):
+        Client(url=max_url + "a")
+
+
 def test_default_transport_is_webtransport_over_http3() -> None:
     """
     `transport` を省略した場合に WT-H3 になり、https URI へ接続することを確認する。

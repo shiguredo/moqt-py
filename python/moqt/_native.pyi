@@ -59,6 +59,16 @@ class AuthInfo:
         認可情報エントリを組み立てる。
         """
     def __repr__(self, /) -> str: ...
+    def cat_token_value(self, /) -> bytes |None:
+        """
+        `cat` scheme の値を認可トークンのバイト列へデコードする。
+        
+        draft-ietf-moq-msf-02 §5.2.42 (Authorization Info) と §11.1.1 (Reserved fragment
+        parameters) の `cat` の値と同じ規則で Base64 / base64url をデコードする。
+        `value` が JSON 文字列でない場合、scheme が `cat` でない場合、Base64 として
+        デコードできない場合、デコード結果が空の場合、percent-encoding が不正な場合は
+        `None` を返す。認可トークンの実値はエラーやログに含めない。
+        """
     @property
     def scheme(self, /) -> str:
         """
@@ -810,6 +820,21 @@ class Catalog:
         `compression` はカタログを運ぶ MSF_COMPRESSION property の値である。0 は非圧縮、
         1 は gzip であり、gzip 以外の値は `ValueError` になる。gzip の magic byte による
         自動判定は行わない (draft-ietf-moq-msf-02 §5.5 (Catalog Compression) / §12.1.1)。
+        draft の MUST に違反する文書は `ValueError` になる。delta 更新の文書を
+        渡した場合は [`DeltaUpdate`] を使うよう促す `ValueError` になる。
+        """
+    @staticmethod
+    def decode_with_variables(data: bytes, fragment: str, compression: int = 0) -> Catalog:
+        """
+        JSON バイト列を展開し、変数置換してからカタログを読み込む。
+        
+        `compression` はカタログを運ぶ MSF_COMPRESSION property の値である。0 は非圧縮、
+        1 は gzip であり、gzip 以外の値は `ValueError` になる。`fragment` はカタログを
+        取得した URI の `#` 以降全体 (`msf:` を含む) であり、無い場合は空文字列を渡す。
+        展開した JSON に変数置換を適用してから decode する
+        (draft-ietf-moq-msf-02 §5.4 (Variable Substitution) /
+        §5.5 (Catalog Compression))。
+        
         draft の MUST に違反する文書は `ValueError` になる。delta 更新の文書を
         渡した場合は [`DeltaUpdate`] を使うよう促す `ValueError` になる。
         """
@@ -2150,6 +2175,16 @@ class DeltaUpdate:
         非圧縮、1 は gzip であり、gzip 以外の値は `ValueError` になる
         (draft-ietf-moq-msf-02 §5.5 (Catalog Compression) / §12.1.1)。
         完全カタログの文書を渡した場合は [`Catalog`] を使うよう促す `ValueError` になる。
+        """
+    @staticmethod
+    def decode_with_variables(data: bytes, fragment: str, compression: int = 0) -> DeltaUpdate:
+        """
+        JSON バイト列を展開し、変数置換してから delta 更新を読み込む。
+        
+        `compression` と `fragment` の扱いは [`Catalog::decode_with_variables`] と同じである
+        (draft-ietf-moq-msf-02 §5.4 (Variable Substitution) /
+        §5.5 (Catalog Compression))。完全カタログの文書を渡した場合は [`Catalog`] を
+        使うよう促す `ValueError` になる。
         """
     def encode(self, /, compression: int = 0) -> bytes:
         """
@@ -4305,6 +4340,15 @@ class Session:
         `None` は「アプリケーションエラーコード無し」を表す。状態機械は受理したコードを
         FETCH に保持し、cancel の理由として参照できるようにする。
         """
+    def fetch_stream_request_id(self, /, stream_id: int) -> int |None:
+        """
+        受信中の fetch ストリームの Request ID を返す。
+        
+        FETCH_HEADER を受理した fetch ストリームだけが値を持つ。fill fetch stream では
+        起因した subscription の Request ID になる。fetch データストリームの終端で
+        状態機械はイベントを発行しないため、アプリが終了を観測するために使う
+        (draft-ietf-moq-transport-23 §3.2.4 (Fetch State Management))。
+        """
     def fetches(self, /) -> dict:
         """
         自側が保持する全 fetch の状態を Request ID をキーにした辞書で返す。
@@ -4524,6 +4568,13 @@ class Session:
         """
         fetch ストリームを終了する。
         """
+    def send_fetch_end_of_range(self, /, stream_id: int) -> list[Event]:
+        """
+        fetch ストリームへ End of Range を書き込むことを通知する。
+        
+        End of Range は Object ではないため Location の検証もフィルタ評価も受けない
+        (draft-ietf-moq-transport-23 §11.4.2 (End of Range))。
+        """
     def send_fetch_header(self, /, stream_id: int, request_id: int) -> list[Event]:
         """
         送信する fetch ストリームを登録する。
@@ -4534,6 +4585,19 @@ class Session:
         
         書き込む Object の Location は状態機械が要求範囲との照合に使う
         (draft-ietf-moq-transport-23 §11.4.1 (Fetch Header) / §3.2 (Fetch))。
+        """
+    def send_fetch_object_with_context(self, /, stream_id: int, group_id: int, object_id: int, subgroup_id: int |None = None, publisher_priority: int = 128, properties_data: Sequence[int] |None = None) -> tuple[bool, list[Event]]:
+        """
+        fetch ストリームへオブジェクトを書き込むことを、Range Filter の評価に必要な
+        文脈付きで通知する。
+        
+        `subgroup_id` は Subgroup ID であり、`None` の場合は SUBGROUP_FILTER を評価しない
+        (datagram と同じ扱い)。`publisher_priority` は PRIORITY_FILTER に、`properties_data`
+        は OBJECT_PROPERTY_FILTER に使う。`properties_data` は Properties Length を含む
+        Object Properties の生バイト列である。
+        
+        フィルタで破棄される場合は `False` を返す。その場合 Python 側はバイト列を
+        送信してはならない。
         """
     def send_fetch_ok(self, /, request_id: int, parameters: Any, track_properties: Any) -> list[Event]:
         """

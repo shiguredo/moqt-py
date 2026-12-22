@@ -2526,6 +2526,36 @@ impl CoreSession {
                     Some(message_parameters_to_python(py, &parameters)?),
                 ))
             }
+            // peer からの REQUEST_UPDATE を適用して SUBSCRIBE_TRACKS の内容が変わった。
+            // moqt-py は namespace の発見・告知機構を実装しないため購読を成立させないが、
+            // 状態機械が発行するイベントは欠落させずにそのまま Python へ渡す。
+            SessionEvent::SubscribeTracksUpdated {
+                request_id,
+                track_namespace,
+                parameters,
+            } => {
+                let body = PyDict::new(py);
+                body.set_item(
+                    "track_namespace",
+                    track_namespace_to_python(py, &track_namespace)?,
+                )?;
+                Ok(CoreEvent::with_message(
+                    "subscribe_tracks_updated",
+                    body.unbind(),
+                    data.clone(),
+                    Some(request_id),
+                    Some(message_parameters_to_python(py, &parameters)?),
+                ))
+            }
+            // SUBSCRIBE_TRACKS が終了した。終了した request へ送るメッセージは無くなるため、
+            // 終了の通知としてそのまま Python へ渡す。
+            SessionEvent::SubscribeTracksTerminated { request_id } => Ok(CoreEvent::with_message(
+                "subscribe_tracks_terminated",
+                PyDict::new(py).unbind(),
+                data.clone(),
+                Some(request_id),
+                None,
+            )),
             // NAMESPACE / NAMESPACE_DONE / PUBLISH_SKIPPED は
             // SUBSCRIBE_NAMESPACE / SUBSCRIBE_TRACKS の応答 stream で届く。
             // `track_namespace` は要求の prefix と受信した suffix を結合した完全な名前である
@@ -2674,13 +2704,19 @@ impl CoreSession {
                 subscription_request_id,
                 start,
                 end,
+                group_order,
+                has_range_filters,
             } => {
                 // fill range は開設時点の Largest Object まで解決済みである。開いた範囲を
-                // E2E テストから観測できるよう、イベント本体へ載せる
+                // E2E テストから観測できるよう、イベント本体へ載せる。GROUP_ORDER と
+                // Range Filters も状態機械が解決した実効値であり、fill fetch stream の
+                // 応答を解釈するために必要になるため合わせて載せる
                 let body = PyDict::new(py);
                 body.set_item("subscription_request_id", subscription_request_id)?;
                 body.set_item("start", (start.group_id, start.object_id))?;
                 body.set_item("end", (end.group_id, end.object_id))?;
+                body.set_item("group_order", group_order)?;
+                body.set_item("has_range_filters", has_range_filters)?;
                 Ok(CoreEvent::with_message(
                     "open_fill_fetch_stream",
                     body.unbind(),
@@ -3096,6 +3132,16 @@ impl CoreSession {
         }
         self.data_buffers.push(stream_id, data)?;
         self.receive_buffered_data_stream(py, stream_id, stream_type)
+    }
+
+    /// 受信中の fetch ストリームの Request ID を返す。
+    ///
+    /// FETCH_HEADER を受理した fetch ストリームだけが値を持つ。fill fetch stream では
+    /// 起因した subscription の Request ID になる。fetch データストリームの終端で
+    /// 状態機械はイベントを発行しないため、アプリが終了を観測するために使う
+    /// (draft-ietf-moq-transport-23 §3.2.4 (Fetch State Management))。
+    fn fetch_stream_request_id(&self, stream_id: u64) -> Option<u64> {
+        self.fetch_stream_requests.get(&stream_id).copied()
     }
 
     /// peer の data stream が終端したことを通知する。
@@ -3942,6 +3988,69 @@ impl CoreSession {
                     object_id,
                 },
             )
+            .map_err(runtime_error)?;
+        self.drain_events(py)
+    }
+
+    /// fetch ストリームへオブジェクトを書き込むことを、Range Filter の評価に必要な
+    /// 文脈付きで通知する。
+    ///
+    /// `subgroup_id` は Subgroup ID であり、`None` の場合は SUBGROUP_FILTER を評価しない
+    /// (datagram と同じ扱い)。`publisher_priority` は PRIORITY_FILTER に、`properties_data`
+    /// は OBJECT_PROPERTY_FILTER に使う。`properties_data` は Properties Length を含む
+    /// Object Properties の生バイト列である。
+    ///
+    /// フィルタで破棄される場合は `False` を返す。その場合 Python 側はバイト列を
+    /// 送信してはならない。
+    #[pyo3(signature = (
+        stream_id,
+        group_id,
+        object_id,
+        subgroup_id=None,
+        publisher_priority=128,
+        properties_data=None
+    ))]
+    #[expect(clippy::too_many_arguments)]
+    fn send_fetch_object_with_context(
+        &mut self,
+        py: Python<'_>,
+        stream_id: u64,
+        group_id: u64,
+        object_id: u64,
+        subgroup_id: Option<u64>,
+        publisher_priority: u8,
+        properties_data: Option<Vec<u8>>,
+    ) -> PyResult<(bool, Vec<CoreEvent>)> {
+        match self.session.send_fetch_object_with_context(
+            DataStreamId(stream_id),
+            &Location {
+                group_id,
+                object_id,
+            },
+            subgroup_id,
+            publisher_priority,
+            properties_data.as_deref(),
+        ) {
+            Ok(()) => Ok((true, self.drain_events(py)?)),
+            // ローカルのフィルタで破棄する場合はエラーではなく「送らない」指示である
+            Err(shiguredo_moqt::session::types::SendRequestError::LocalFilterMismatch) => {
+                Ok((false, Vec::new()))
+            }
+            Err(error) => Err(runtime_error(error)),
+        }
+    }
+
+    /// fetch ストリームへ End of Range を書き込むことを通知する。
+    ///
+    /// End of Range は Object ではないため Location の検証もフィルタ評価も受けない
+    /// (draft-ietf-moq-transport-23 §11.4.2 (End of Range))。
+    fn send_fetch_end_of_range(
+        &mut self,
+        py: Python<'_>,
+        stream_id: u64,
+    ) -> PyResult<Vec<CoreEvent>> {
+        self.session
+            .send_fetch_end_of_range(DataStreamId(stream_id))
             .map_err(runtime_error)?;
         self.drain_events(py)
     }

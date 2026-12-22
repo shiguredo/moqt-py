@@ -23,6 +23,7 @@ from moqt.moq import (
 )
 from moqt.moq._io import TransportClosedError
 from moqt.moq._runtime import (
+    GROUP_ORDER_ASCENDING,
     GROUP_ORDER_DESCENDING,
     MOQTError,
     Runtime,
@@ -233,6 +234,68 @@ async def test_object_property_filter_selects_objects_by_property(
         received = await collect_objects(subscription.objects(), 1, OBJECT_TIMEOUT)
         assert received[0].payload == b"match"
         assert received[0].object_id == 1
+    finally:
+        if client is not None:
+            await client.close()
+        await server.stop()
+        run_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await run_task
+
+
+async def test_fetch_object_property_filter_uses_the_object_context(
+    moq_certificates: tuple[str, str],
+) -> None:
+    """
+    FETCH の Range Filter が Object Properties を含む文脈で評価されることを確認する。
+
+    publisher は Range Filter を満たさないオブジェクトを送信しない
+    (draft-ietf-moq-transport-23 §3.3.3 (Combining Filters))。FETCH 応答では
+    OBJECT_PROPERTY_FILTER を Object Properties で評価するため、状態機械へ
+    Object Properties を渡す必要がある (§11.1.2 (Object Properties))。
+    """
+    certfile, keyfile = moq_certificates
+    server = Server(
+        host="127.0.0.1",
+        port=0,
+        certfile=certfile,
+        keyfile=keyfile,
+        setup_options={moqt.SETUP_OPTION_MAX_FILTER_RANGES: 8},
+    )
+    await server.start()
+    run_task = asyncio.create_task(server.run())
+    client: Client | None = None
+    try:
+        responses: list[FetchResponse] = []
+
+        async def on_fetch(request: FetchRequest) -> None:
+            response = await request.respond(parameters={moqt.PARAM_LARGEST_OBJECT: (1, 2)})
+            responses.append(response)
+            # 条件を満たさないオブジェクトを先に送る。フィルタが効いていれば送られない
+            await response.send_object(1, 0, b"mismatch", properties_data=_object_properties(200))
+            await response.send_object(1, 1, b"match", properties_data=_object_properties(100))
+            await response.close()
+
+        server.on_fetch(on_fetch)
+        client = Client(
+            url=f"moqt://127.0.0.1:{server.actual_port}/webtransport",
+            verify_peer=False,
+        )
+        await client.connect()
+
+        # TIMESTAMP が 100 のオブジェクトだけを要求する
+        fetch = await client.fetch(
+            NAMESPACE,
+            TRACK_NAME,
+            {moqt.PARAM_OBJECT_PROPERTY_FILTER: _range_filter(0, 100, 100, loc.TIMESTAMP)},
+        )
+        await wait_until(lambda: bool(responses))
+
+        received = await _take_fetch_objects(fetch, 1)
+
+        assert [(item.group_id, item.object_id, item.payload) for item in received] == [
+            (1, 1, b"match")
+        ]
     finally:
         if client is not None:
             await client.close()
@@ -1667,7 +1730,10 @@ async def test_fetch_responds_in_a_descending_group_order(moq_pair: MOQTPair) ->
     responses: list[FetchResponse] = []
 
     async def on_fetch(request: FetchRequest) -> None:
-        response = await request.respond(parameters={moqt.PARAM_LARGEST_OBJECT: (8, 1)})
+        # 逆向きの Group 9 も応答範囲には入るよう、終端を (9, 1) にする。
+        # 応答範囲の外の Group は Range Filter で破棄されるため、Group Order の
+        # 向きの検査は範囲内の Group で行う
+        response = await request.respond(parameters={moqt.PARAM_LARGEST_OBJECT: (9, 1)})
         responses.append(response)
         # Descending の要求なので Group を降順に送る
         await response.send_object(8, 1, b"group-8")
@@ -1776,6 +1842,32 @@ async def test_fetch_response_carries_properties_and_datagram_origin(
     assert moqt.ObjectProperties.decode(properties_bytes)[0].prior_group_id_gap == 2
     # Properties を指定せずに送ったオブジェクトは `None` になる
     assert received[1].properties is None
+
+
+async def test_fetch_iterator_ends_when_the_fetch_stream_closes(moq_pair: MOQTPair) -> None:
+    """
+    fetch データストリームの終端で `Fetch.objects()` の反復が終わることを確認する。
+
+    subscriber は FETCH データストリームの FIN で fetch の状態を Terminated にする。
+    このとき状態機械はイベントを発行しないため、I/O 層が終端を観測して反復を
+    終わらせる (draft-ietf-moq-transport-23 §3.2.4 (Fetch State Management))。
+    """
+
+    async def on_fetch(request: FetchRequest) -> None:
+        response = await request.respond(parameters={moqt.PARAM_LARGEST_OBJECT: (1, 0)})
+        await response.send_object(1, 0, b"fetched")
+        await response.close()
+
+    moq_pair.server.on_fetch(on_fetch)
+
+    fetch = await moq_pair.client.fetch(NAMESPACE, TRACK_NAME)
+
+    async def collect_all() -> list[MOQTObject]:
+        return [item async for item in fetch.objects()]
+
+    items = await asyncio.wait_for(collect_all(), timeout=OBJECT_TIMEOUT)
+
+    assert [(item.group_id, item.object_id, item.payload) for item in items] == [(1, 0, b"fetched")]
 
 
 def test_low_level_names_are_exported_from_the_package_root() -> None:
@@ -1926,6 +2018,85 @@ async def test_fill_parameters_open_a_fill_fetch_stream(moq_pair: MOQTPair) -> N
     assert fills[0]["subscription_request_id"] == fill_subscription.request_id
     assert fills[0]["start"] == (0, 0)
     assert fills[0]["end"] == (1, 0)
+    # 購読にも FILL_PARAMETERS の内側にも GROUP_ORDER が無いため既定値の Ascending になり、
+    # 購読にも FILL_PARAMETERS の内側にも Range Filters が無いため false になる
+    assert fills[0]["group_order"] == GROUP_ORDER_ASCENDING
+    assert fills[0]["has_range_filters"] is False
+
+
+async def test_fill_event_reports_effective_group_order_and_range_filters(
+    moq_certificates: tuple[str, str],
+) -> None:
+    """
+    fill fetch stream のイベントが、購読から解決した実効値を持つことを確認する。
+
+    GROUP_ORDER は FILL_PARAMETERS の内側、購読、Track Properties の既定値、Ascending の
+    順で解決する。Range Filters は購読のものを継承し、FILL_PARAMETERS の内側で型ごとに
+    上書き・削除される。イベントの `group_order` と `has_range_filters` はこの実効値を
+    表す (draft-ietf-moq-transport-23 §3.4 (Fill Semantics) /
+    §9.19.15 (FILL PARAMETERS Parameter))。
+    """
+    certfile, keyfile = moq_certificates
+    # Range Filter を購読に載せるには publisher が MAX_FILTER_RANGES を宣言する必要がある
+    # (draft-ietf-moq-transport-23 §3.3.2 (Range Filters))。
+    server = Server(
+        host="127.0.0.1",
+        port=0,
+        certfile=certfile,
+        keyfile=keyfile,
+        setup_options={moqt.SETUP_OPTION_MAX_FILTER_RANGES: 8},
+    )
+    await server.start()
+    run_task = asyncio.create_task(server.run())
+    client: Client | None = None
+    try:
+        fills: list[dict[str, object]] = []
+        published: list[Publication] = []
+
+        async def on_subscribe(request: SubscriptionRequest) -> None:
+            published.append(await request.subscribe_ok(TRACK_ALIAS))
+
+        async def on_event(runtime: Runtime, event: NativeEvent) -> None:
+            if event.kind == "open_fill_fetch_stream":
+                fills.append(dict(event.message or {}))
+
+        server.on_subscribe(on_subscribe)
+        server.on_event(on_event)
+        client = Client(
+            url=f"moqt://127.0.0.1:{server.actual_port}/webtransport",
+            verify_peer=False,
+        )
+        await client.connect()
+
+        # fill の範囲を Largest Object まで確定させるため、先に 1 件配信する
+        await client.subscribe(NAMESPACE, TRACK_NAME)
+        await wait_until(lambda: bool(published))
+        await published[0].send_object(1, 0, b"original")
+
+        # 購読に OBJECTID_FILTER を載せ、FILL_PARAMETERS の内側で GROUP_ORDER だけを
+        # Descending に上書きする。Range Filter は内側で削除されないため継承される
+        await client.subscribe(
+            NAMESPACE,
+            TRACK_NAME,
+            {
+                moqt.PARAM_OBJECTID_FILTER: _range_filter(0, 0, 1),
+                moqt.PARAM_FILL_PARAMETERS: {
+                    moqt.PARAM_FILL_TIMEOUT: 1000,
+                    moqt.PARAM_GROUP_ORDER: GROUP_ORDER_DESCENDING,
+                },
+            },
+        )
+
+        await wait_until(lambda: bool(fills))
+        assert fills[0]["group_order"] == GROUP_ORDER_DESCENDING
+        assert fills[0]["has_range_filters"] is True
+    finally:
+        if client is not None:
+            await client.close()
+        await server.stop()
+        run_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await run_task
 
 
 async def test_publish_state_notify_is_delivered_to_the_subscriber(moq_pair: MOQTPair) -> None:

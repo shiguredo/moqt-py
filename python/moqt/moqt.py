@@ -237,6 +237,11 @@ DEFAULT_PEER_ALIAS_RETENTION_MS: int = _native.DEFAULT_PEER_ALIAS_RETENTION_MS
 MAX_NEW_SESSION_URI_LENGTH: int = _native.MAX_NEW_SESSION_URI_LENGTH
 """セッション移行先を示す URI の最大長 (バイト)。"""
 
+# MOQT URI の最大長
+# (draft-ietf-moq-transport-23 §6.1 (MOQT URI Scheme) / §9.2 (GOAWAY))
+MAX_MOQT_URL_LENGTH: int = _native.MAX_MOQT_URL_LENGTH
+"""MOQT URI の最大長 (バイト)。`moqt.moq.Client` の `url` もこの上限を受ける。"""
+
 # PUBLISH_DONE の STREAM_COUNT が不明であることを示す番兵
 # (draft-ietf-moq-transport-23 §9.9 (PUBLISH_DONE))
 PUBLISH_DONE_STREAM_COUNT_UNKNOWN: int = _native.PUBLISH_DONE_STREAM_COUNT_UNKNOWN
@@ -327,6 +332,7 @@ __all__ = [
     "MANDATORY_TRACK_PROPERTY_MAX",
     "MANDATORY_TRACK_PROPERTY_MIN",
     "MAX_DATAGRAM_SIZE",
+    "MAX_MOQT_URL_LENGTH",
     "MAX_NEW_SESSION_URI_LENGTH",
     "OBJECT_STATUS_END_OF_GROUP",
     "OBJECT_STATUS_END_OF_TRACK",

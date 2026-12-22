@@ -67,6 +67,7 @@ mod _native {
         PARAM_SUBGROUP_DELIVERY_TIMEOUT, PARAM_SUBGROUP_FILTER, PARAM_SUBSCRIBER_PRIORITY,
         PARAM_TRACK_NAMESPACE_PREFIX, PARAM_TRACK_PROPERTY_FILTER,
     };
+    use shiguredo_moqt::moqt_uri::MAX_MOQT_URL_LENGTH;
     use shiguredo_moqt::parameter::{
         SETUP_OPTION_AUTHORITY, SETUP_OPTION_AUTHORIZATION_TOKEN,
         SETUP_OPTION_MAX_AUTH_TOKEN_CACHE_SIZE, SETUP_OPTION_MAX_FILTER_RANGES,
@@ -370,6 +371,11 @@ mod _native {
             "MAX_NEW_SESSION_URI_LENGTH",
             MAX_NEW_SESSION_URI_LENGTH as u64,
         )?;
+
+        // MOQT URI の最大長 (draft-ietf-moq-transport-23 §6.1 (MOQT URI Scheme) /
+        // §9.2 (GOAWAY))。Rust 側はバイト列の長さなので usize であり、Python の int へは
+        // u64 として渡す (既知の小さな定数なので桁落ちは起きない)
+        module.add("MAX_MOQT_URL_LENGTH", MAX_MOQT_URL_LENGTH as u64)?;
 
         // PUBLISH_DONE の STREAM_COUNT が不明であることを示す番兵
         // (draft-ietf-moq-transport-23 §9.9 (PUBLISH_DONE))

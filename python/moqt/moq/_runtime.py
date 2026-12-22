@@ -253,6 +253,7 @@ class RuntimeEvents:
     on_goaway: Callable[[NativeEvent], Awaitable[None]] | None = None
     on_object: Callable[[int, NativeEvent, bytes], Awaitable[None]] | None = None
     on_fetch_end: Callable[[str, NativeEvent], Awaitable[None]] | None = None
+    on_fetch_closed: Callable[[int], Awaitable[None]] | None = None
 
     def bind(self, context: object) -> RuntimeEvents:
         """コールバックを接続に紐付けた新しい `RuntimeEvents` を返す。
@@ -438,6 +439,14 @@ class Runtime:
         self._subgroups: dict[int, SubgroupWriter] = {}
         # 自側が開いた fetch stream の送信状態 (stream ID 索引)
         self._fetch_streams: dict[int, FetchWriter] = {}
+        # fill fetch stream を開くときに使う実効 GROUP_ORDER (Request ID 索引)
+        #
+        # 状態機械は open_fill_fetch_stream イベントに、FILL_PARAMETERS の内側・購読・
+        # Track Properties・既定値をこの順で解決した GROUP_ORDER を載せる。開くストリームの
+        # エンコーダへその値を渡すため、イベント処理から開設処理まで一時的に保持する
+        # (draft-ietf-moq-transport-23 §3.4 (Fill Semantics) /
+        # §9.19.8 (GROUP ORDER Parameter))。
+        self._fill_fetch_group_orders: dict[int, int] = {}
         # 購読が確定していない Track Alias 宛てのデータグラムと、その再試行回数
         self._pending_datagrams: deque[tuple[bytes, int]] = deque()
         self._closed = False
@@ -812,6 +821,10 @@ class Runtime:
         self._data_stream_types.pop(stream_id, None)
         if info is None:
             return
+        # fetch データストリームの終端で状態機械はイベントを発行しないため、終端前に
+        # 対象の fetch の Request ID を控えておき、状態遷移を確認してから通知する
+        # (draft-ietf-moq-transport-23 §3.2.4 (Fetch State Management))。
+        fetch_request_id = self._core.fetch_stream_request_id(stream_id)
         try:
             if info.kind == _STREAM_CONTROL:
                 await self._apply_events(
@@ -831,6 +844,17 @@ class Runtime:
                 return
             logger.debug("MOQT stream close was rejected: stream=%s error=%s", stream_id, error)
             await self._finish_session(0, str(error))
+            return
+        if fetch_request_id is None:
+            return
+        entry = self._core.fetch(fetch_request_id)
+        if entry is None:
+            # fill fetch stream は subscription に紐づくため fetch を持たない
+            return
+        # 応答 (FETCH_OK) を確認できており、fetch が終端した場合だけ反復を終わらせる。
+        # FETCH_OK より先にデータストリームが終端した場合は、FETCH_OK の受信側で終える
+        if entry.get("response_received") and entry.get("state") == "terminated":
+            await self._notify(self._events.on_fetch_closed, fetch_request_id)
 
     async def receive_stop_sending(self, stream_id: int, error_code: int | None) -> None:
         """peer が自側の送信ストリームへ STOP_SENDING を送ったことを状態機械へ通知する。
@@ -1066,7 +1090,11 @@ class Runtime:
         if stream_id < 0:
             raise ConnectionError("failed to open a fill fetch stream")
         await self._apply_events(self._core.send_fill_fetch_header(stream_id, request_id))
-        group_order = self._resolve_group_order(request_id)
+        # 状態機械が通知した実効 GROUP_ORDER を使う。イベント経由でない呼び出しでは
+        # 購読と FETCH の状態から従来どおり解決する
+        group_order = self._fill_fetch_group_orders.pop(request_id, None)
+        if group_order is None:
+            group_order = self._resolve_group_order(request_id)
         encoder = moqt.FetchEncoder(request_id, group_order)
         await self._ops.send_stream_data(stream_id, encoder.header(), False)
         self._local_streams.add(stream_id)
@@ -1085,7 +1113,9 @@ class Runtime:
 
         `GROUP_ORDER` は FETCH と SUBSCRIBE が運ぶ。fill fetch stream は fetch では
         なく subscription に紐づくため、fetch を保持していない場合は subscription の
-        値を使う。どちらも省略していれば既定値の Ascending になる
+        値を使う。fill fetch stream では `open_fill_fetch_stream` イベントが運ぶ
+        実効 GROUP_ORDER を優先し、この解決はイベント経由でない呼び出しの
+        フォールバックとしてだけ使う。どちらも省略していれば既定値の Ascending になる
         (draft-ietf-moq-transport-23 §9.19.8 (GROUP ORDER Parameter) /
         §10.5 (DEFAULT PUBLISHER GROUP ORDER))。
         """
@@ -1113,10 +1143,25 @@ class Runtime:
         writer = self._fetch_streams.get(stream_id)
         if writer is None:
             raise MOQTError(f"fetch stream {stream_id} is not open")
-        # 状態機械へ通知する前にバイト列を組み立て、不正な組み合わせでは送信しない。
-        # 宣言長と実データ長が一致しない Properties もここで拒否する
+        # 宣言長と実データ長が一致しない Properties は状態機械へ通知する前に拒否する
         # (draft-ietf-moq-transport-23 §11.1.2 (Object Properties))。
         properties_bytes = None if properties_data is None else _properties_blob(properties_data)
+        # 状態機械は Range Filter を Subgroup ID / Publisher Priority / Object Properties で
+        # 評価する。エンコーダは状態を進めるため、フィルタで破棄するオブジェクトは
+        # エンコードせずに送信をやめる
+        # (draft-ietf-moq-transport-23 §3.3.3 (Combining Filters))。
+        sent, events = self._core.send_fetch_object_with_context(
+            stream_id,
+            group_id,
+            object_id,
+            subgroup_id,
+            publisher_priority,
+            properties_bytes,
+        )
+        await self._apply_events(events)
+        if not sent:
+            # ローカルのフィルタで破棄するオブジェクトは送信しない
+            return
         try:
             data = writer.encoder.encode_object(
                 group_id,
@@ -1139,7 +1184,6 @@ class Runtime:
                     f"fetch stream with a {direction} group order cannot send group {group_id}"
                 ) from error
             raise
-        await self._apply_events(self._core.send_fetch_object(stream_id, group_id, object_id))
         await self._ops.send_stream_data(stream_id, data + payload, False)
 
     async def send_fetch_end_of_range(
@@ -1162,7 +1206,9 @@ class Runtime:
         if method is None:
             raise MOQTError(f"unknown end of range kind: {kind}")
         data = method(group_id, object_id)
-        await self._apply_events(self._core.send_fetch_object(stream_id, group_id, object_id))
+        # End of Range は Object ではないため Location の検証もフィルタ評価も受けない
+        # (draft-ietf-moq-transport-23 §11.4.2 (End of Range))。
+        await self._apply_events(self._core.send_fetch_end_of_range(stream_id))
         await self._ops.send_stream_data(stream_id, data, False)
 
     async def send_fetch_end_marker(self, stream_id: int, kind: str) -> None:
@@ -1865,7 +1911,15 @@ class Runtime:
         elif kind == "open_fill_fetch_stream":
             # peer が FILL_PARAMETERS 付きで購読した。fill fetch stream を開く必要がある
             # (draft-ietf-moq-transport-23 §3.4 (Fill Semantics))。
-            await self._notify(self._events.on_fill_fetch_stream, event.request_id or 0)
+            # 状態機械が解決した実効 GROUP_ORDER を、開くストリームのエンコーダへ渡す
+            if event.request_id is not None:
+                self._fill_fetch_group_orders[event.request_id] = _message_int(event, "group_order")
+            try:
+                await self._notify(self._events.on_fill_fetch_stream, event.request_id or 0)
+            finally:
+                # アプリがストリームを開かなかった場合も保持し続けない
+                if event.request_id is not None:
+                    self._fill_fetch_group_orders.pop(event.request_id, None)
         elif kind == "goaway":
             await self._notify(self._events.on_goaway, event)
         elif kind == "goaway_drain_ready":
@@ -1898,11 +1952,18 @@ class Runtime:
             self._remember_incoming_request(event)
             if event.request_id is not None:
                 self._pending_namespace_requests[event.request_id] = event
-        elif kind in {"namespace", "namespace_done", "publish_skipped"}:
+        elif kind in {
+            "namespace",
+            "namespace_done",
+            "publish_skipped",
+            "subscribe_tracks_updated",
+            "subscribe_tracks_terminated",
+        }:
             # SUBSCRIBE_NAMESPACE / SUBSCRIBE_TRACKS の応答 stream で届く通知である。
             # moqt-py は自側からこれらの要求を送らないため、受信しても状態の変更は無い
             # (draft-ietf-moq-transport-23 §9.15 (NAMESPACE) /
-            # §9.16 (NAMESPACE_DONE) / §9.18 (PUBLISH_SKIPPED))。
+            # §9.16 (NAMESPACE_DONE) / §9.18 (PUBLISH_SKIPPED))。SUBSCRIBE_TRACKS の
+            # 更新と終了の通知も、受理しない要求に紐づくため観測だけ行う。
             logger.debug("MOQT namespace notification received: %s", kind)
         elif kind in {
             "subscribe",

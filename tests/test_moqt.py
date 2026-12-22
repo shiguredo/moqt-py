@@ -1427,6 +1427,62 @@ def test_subscribe_tracks_with_invalid_range_filter_is_rejected() -> None:
     assert server.established is True
 
 
+def test_subscribe_tracks_update_and_termination_are_reported() -> None:
+    """
+    SUBSCRIBE_TRACKS の更新と終了がイベントとして通知されることを確認する。
+
+    peer からの REQUEST_UPDATE を適用すると、更新後の namespace prefix と累積パラメータを
+    載せた `subscribe_tracks_updated` が発行される。request stream の終端では
+    `subscribe_tracks_terminated` が発行される
+    (draft-ietf-moq-transport-23 §9.17 (SUBSCRIBE_TRACKS) /
+    §9.5 (REQUEST_UPDATE))。
+    """
+    _client, server = _setup()
+    # SUBSCRIBE_TRACKS (0x51) を peer から受け取る。parameters は空である
+    body = _namespace_request_body(0, (b"ns",), _parameter_block())
+    events = server.receive_request_stream(4, _namespace_request(0x51, body), "peer")
+    assert [event.kind for event in events] == ["subscribe_tracks"]
+    request_id = events[0].request_id
+    assert request_id is not None
+    # REQUEST_OK を返して購読を確立する
+    server.send_request_ok(request_id, {}, {})
+
+    # peer が同じ request stream で REQUEST_UPDATE (PAUSED=1) を送る。
+    # REQUEST_UPDATE の本体は Request ID (vi64) + Parameters である。REQUEST_UPDATE は
+    # 独立した Request ID を消費するため、対象の SUBSCRIBE_TRACKS とは別の Request ID を
+    # 載せる (draft-ietf-moq-transport-23 §6.4.2.1 (Request ID) /
+    # §9.5 (REQUEST_UPDATE))。peer (client) の Request ID は偶数である。
+    update_body = encode_varint(2) + _parameter_block(_kvp(moqt.PARAM_PAUSED, b"\x01"))
+    received = server.receive_request_stream(4, _namespace_request(0x02, update_body), "peer")
+    # 受信した REQUEST_UPDATE は namespace 系 request のため状態機械が自動で受理し、
+    # REQUEST_OK の送信と更新後の内容の通知を続けて発行する。アプリの応答は要らない
+    assert [event.kind for event in received] == ["send_on_stream", "subscribe_tracks_updated"]
+    updated = [event for event in received if event.kind == "subscribe_tracks_updated"]
+    assert len(updated) == 1
+    assert updated[0].request_id == request_id
+    assert updated[0].message == {"track_namespace": [b"ns"]}
+    assert updated[0].parameters == {moqt.PARAM_PAUSED: b"\x01"}
+
+    # 予約名前空間 (`.` 単独) を指す prefix 更新は状態機械が REQUEST_ERROR で拒否し、
+    # SUBSCRIBE_TRACKS の終了を通知する
+    # (draft-ietf-moq-transport-23 §2.4.3 (Reserved Namespaces))。
+    # TRACK_NAMESPACE_PREFIX の値はフィールド数 (vi64) と各フィールドの長さ (vi64) + 本体である
+    # (draft-ietf-moq-transport-23 §9.19.20 (TRACK_NAMESPACE_PREFIX Parameter))。
+    prefix_value = encode_varint(1) + encode_varint(1) + b"."
+    rejected_body = encode_varint(4) + _parameter_block(
+        _kvp(moqt.PARAM_TRACK_NAMESPACE_PREFIX, prefix_value)
+    )
+    rejected = server.receive_request_stream(4, _namespace_request(0x02, rejected_body), "peer")
+    assert "send_on_stream" in [event.kind for event in rejected]
+    terminated_events = [event for event in rejected if event.kind == "subscribe_tracks_terminated"]
+    assert len(terminated_events) == 1
+    assert terminated_events[0].request_id == request_id
+
+    # 拒否後に peer が request stream を FIN で閉じても終了通知を重ねて発行しない
+    terminated = server.receive_request_stream_closed(4, False, None)
+    assert [event for event in terminated if event.kind == "subscribe_tracks_terminated"] == []
+
+
 def test_request_error_redirect_round_trips() -> None:
     """
     REQUEST_ERROR の Redirect が encode / decode を往復することを確認する。
@@ -1689,6 +1745,23 @@ def test_object_properties_rejects_a_value_that_is_too_long() -> None:
 
     with pytest.raises(ValueError, match="value length exceeds 65535"):
         properties.encode()
+
+
+def test_object_properties_rejects_a_kvp_length_beyond_the_block() -> None:
+    """KVP の宣言 Length が Properties ブロックの残りを超える場合に MALFORMED_KEY_VALUE で
+    拒否することを確認する。
+
+    Properties Length で切り出したブロックの内側で、値の宣言 Length が残りバイト数を
+    超える場合は書式違反である
+    (draft-ietf-moq-transport-23 §8.3 (Key-Value-Pair Structure) /
+    §12.1 (Malformed Tracks))。
+    """
+    # 奇数型の Property 0x0D の宣言 Length を 5 にして、実データを 1 バイトだけ置く
+    inner = encode_varint(0x0D) + encode_varint(5) + b"\x01"
+    encoded = encode_varint(len(inner)) + inner
+
+    with pytest.raises(ValueError, match="malformed key-value"):
+        ObjectProperties.decode(encoded)
 
 
 def test_track_properties_accessors() -> None:
@@ -3052,6 +3125,40 @@ def test_fetch_state_accessors_report_the_fetch() -> None:
     assert publisher_entry["my_role"] == "publisher"
 
 
+def test_fetch_state_survives_request_stream_fin_after_fetch_ok() -> None:
+    """
+    FETCH_OK の後に bidi request stream が FIN で閉じても、fetch の状態が fetch
+    データストリームの終端まで Established のまま維持されることを確認する。
+
+    draft-ietf-moq-transport-23 §3.2.4 (Fetch State Management): subscriber は
+    FETCH データストリームが FIN / reset を受けるまで FETCH state を保持する。
+    relay は FETCH_OK の後に bidi request stream を FIN で閉じ、その後に FETCH
+    データストリームを届けることがある。request stream の FIN で fetch を
+    Terminated にすると、遅れて届く FETCH_HEADER を拒否してしまう。
+    """
+    client, server = _setup()
+    request_id = _fetch_round_trip(client, server, 4)
+
+    # peer が bidi request stream の送信方向を FIN で閉じる
+    server.receive_request_stream_closed(4, False, None)
+    events = client.receive_request_stream_closed(4, False, None)
+    assert "request_terminated" in [event.kind for event in events]
+    entry = client.fetch(request_id)
+    assert entry is not None
+    assert entry["state"] == "established"
+
+    # bidi request stream の FIN 後に届いた fetch データストリームを受け付ける
+    header = moqt.FetchEncoder(request_id).header()
+    objects, _events = client.receive_data_stream(2, header, moqt.FETCH_HEADER_TYPE)
+    assert objects == []
+
+    # fetch データストリームの終端で fetch が Terminated になる
+    client.receive_data_stream_closed(2, False)
+    entry = client.fetch(request_id)
+    assert entry is not None
+    assert entry["state"] == "terminated"
+
+
 def test_received_fetch_stream_resolves_descending_group_ids() -> None:
     """
     GROUP_ORDER が Descending の fetch ストリームで Group ID が降順に解決されることを確認する。
@@ -3501,6 +3608,8 @@ def test_session_defaults_are_exported() -> None:
     """
     assert moqt.DEFAULT_PUBLISHER_GROUP_ORDER_ASCENDING == 0x1
     assert moqt.MAX_NEW_SESSION_URI_LENGTH == 8192
+    # MOQT URI の上限は GOAWAY の New Session URI の上限と同じ値である
+    assert moqt.MAX_MOQT_URL_LENGTH == 8192
     assert moqt.DEFAULT_PEER_ALIAS_RETENTION_MS > 0
     assert moqt.PUBLISH_DONE_STREAM_COUNT_UNKNOWN == 0xFFFF_FFFF_FFFF_FFFF
 

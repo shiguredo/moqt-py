@@ -1,5 +1,7 @@
 """`moqt.msf` のカタログとタイムラインの codec テスト。"""
 
+import base64
+import gzip
 import json
 
 import pytest
@@ -493,6 +495,31 @@ def test_catalog_builds_a_track_with_auth_info_and_accessibility() -> None:
     assert encoded.tracks[0]["accessibility"] == [
         {"scheme": "urn:example:scheme", "value": "value"}
     ]
+
+
+def test_auth_info_decodes_a_cat_token_value() -> None:
+    """
+    authInfo の `cat` scheme の値を認可トークンのバイト列へデコードできることを確認する。
+
+    `authInfo` の `cat` の値は URI の `cat` パラメータと同じく Base64 で符号化された
+    C4M トークンである (draft-ietf-moq-msf-02 §5.2.42 (Authorization Info) /
+    §11.1.1 (Reserved fragment parameters))。値は JSON 文字列として保持されるため、
+    デコードは JSON 文字列の内側に対して行う。
+    """
+    token = bytes(range(8))
+    encoded = base64.b64encode(token).decode("ascii")
+
+    info = AuthInfo("cat", json.dumps(encoded).encode())
+
+    assert info.cat_token_value() == token
+    # `cat` 以外の scheme は認可トークンとして解釈しない
+    assert AuthInfo("bearer", b'"token"').cat_token_value() is None
+    # JSON 文字列でない値はデコード対象にしない
+    assert AuthInfo("cat", b'{"token":"x"}').cat_token_value() is None
+    # Base64 として解釈できない値は None になる
+    assert AuthInfo("cat", b'"not-base64!"').cat_token_value() is None
+    # 空のトークンは認可トークンとして扱わない
+    assert AuthInfo("cat", b'""').cat_token_value() is None
 
 
 def test_catalog_builds_a_publish_track() -> None:
@@ -1682,6 +1709,87 @@ def test_parse_fragment_pairs_keeps_the_order_and_duplicates() -> None:
     (draft-ietf-moq-msf-02 §11.1.1 (Reserved fragment parameters))
     """
     assert msf.parse_fragment_pairs("a=1&b=2&a=3") == [("a", "1"), ("b", "2"), ("a", "3")]
+
+
+def test_parse_fragment_pairs_skips_the_track_identifier() -> None:
+    """
+    `msf:` で始まる fragment では先頭要素を track-identifier として読み飛ばすことを確認する。
+
+    track-identifier は `=` を含み得るため、先頭要素を変数ペアとして解釈すると
+    変数名の文字種検証で誤って拒否してしまう
+    (draft-ietf-moq-msf-02 §11.1 (URL construction and interpretation) /
+    §5.4 (Variable Substitution))。
+    """
+    # `=` を含まない track-identifier は従来どおり読み飛ばされる
+    assert msf.parse_fragment_pairs("msf:ns--catalog&name=video") == [("name", "video")]
+    # `=` を含む先頭要素も track-identifier として扱い、変数ペアにしない
+    assert msf.parse_fragment_pairs("msf:ns--track=name&name=video") == [("name", "video")]
+    # `msf:` で始まらない fragment は先頭要素も変数ペアとして扱う
+    assert msf.parse_fragment_pairs("name=video&name=audio") == [
+        ("name", "video"),
+        ("name", "audio"),
+    ]
+
+
+def test_catalog_decode_with_variables_substitutes_after_decompression() -> None:
+    """
+    gzip で圧縮したカタログを展開し、変数置換してから読み込むことを確認する。
+
+    decode_with_variables は展開、変数置換、JSON の decode の順に処理する
+    (draft-ietf-moq-msf-02 §5.4 (Variable Substitution) /
+    §5.5 (Catalog Compression))。圧縮方式は MSF_COMPRESSION property の値で指定し、
+    magic byte による自動判定は行わない。
+    """
+    document = (
+        b'{"version":"draft-02","tracks":[{"name":"%name%","packaging":"loc","isLive":true}]}'
+    )
+    compressed = gzip.compress(document)
+
+    catalog = Catalog.decode_with_variables(
+        compressed,
+        "msf:ns--catalog&name=video",
+        compression=msf.COMPRESSION_GZIP,
+    )
+
+    assert catalog.tracks == [{"name": "video", "packaging": "loc", "isLive": True}]
+    # 非圧縮として渡すと展開せず、変数置換の対象にならない
+    with pytest.raises(ValueError, match="invalid MSF catalog"):
+        Catalog.decode_with_variables(
+            compressed,
+            "msf:ns--catalog&name=video",
+            compression=msf.COMPRESSION_NONE,
+        )
+
+
+def test_delta_update_decode_with_variables_substitutes_after_decompression() -> None:
+    """
+    gzip で圧縮した delta 更新も展開後に変数置換して読み込めることを確認する。
+
+    (draft-ietf-moq-msf-02 §5.4 (Variable Substitution) /
+    §5.5 (Catalog Compression))
+    """
+    document = (
+        b'{"deltaUpdate":[{"op":"add","tracks":[{"name":"%name%","packaging":"loc",'
+        b'"isLive":true}]}],"generatedAt":1234}'
+    )
+    compressed = gzip.compress(document)
+
+    delta = DeltaUpdate.decode_with_variables(
+        compressed,
+        "msf:ns--catalog&name=audio",
+        compression=msf.COMPRESSION_GZIP,
+    )
+    catalog = Catalog()
+    catalog.apply_delta_update(delta)
+
+    assert catalog.tracks == [{"name": "audio", "packaging": "loc", "isLive": True}]
+    # 完全カタログの文書を渡した場合は Catalog を使うよう促す
+    with pytest.raises(ValueError, match="full catalog"):
+        DeltaUpdate.decode_with_variables(
+            gzip.compress(ONE_TRACK_CATALOG.encode()),
+            "msf:ns--catalog",
+            compression=msf.COMPRESSION_GZIP,
+        )
 
 
 def test_resolve_catalog_variables_substitutes_fragment_values() -> None:

@@ -176,6 +176,34 @@ impl Catalog {
         Self::decode(text.as_bytes(), compression)
     }
 
+    /// JSON バイト列を展開し、変数置換してからカタログを読み込む。
+    ///
+    /// `compression` はカタログを運ぶ MSF_COMPRESSION property の値である。0 は非圧縮、
+    /// 1 は gzip であり、gzip 以外の値は `ValueError` になる。`fragment` はカタログを
+    /// 取得した URI の `#` 以降全体 (`msf:` を含む) であり、無い場合は空文字列を渡す。
+    /// 展開した JSON に変数置換を適用してから decode する
+    /// (draft-ietf-moq-msf-02 §5.4 (Variable Substitution) /
+    /// §5.5 (Catalog Compression))。
+    ///
+    /// draft の MUST に違反する文書は `ValueError` になる。delta 更新の文書を
+    /// 渡した場合は [`DeltaUpdate`] を使うよう促す `ValueError` になる。
+    #[staticmethod]
+    #[pyo3(signature = (data, fragment, compression=0))]
+    fn decode_with_variables(data: &[u8], fragment: &str, compression: u64) -> PyResult<Self> {
+        match MsfCatalogDocument::decode_with_variables(
+            data,
+            compression_from_value(compression)?,
+            fragment,
+        )
+        .map_err(codec_error)?
+        {
+            MsfCatalogDocument::Full(catalog) => Ok(Self { inner: catalog }),
+            MsfCatalogDocument::Delta(_) => Err(PyValueError::new_err(
+                "the document is a delta update; read it with DeltaUpdate and apply it with Catalog.apply_delta",
+            )),
+        }
+    }
+
     /// カタログを JSON バイト列へ書き出す。
     ///
     /// `compression` はカタログを運ぶ MSF_COMPRESSION property の値である。0 は非圧縮、
@@ -446,6 +474,29 @@ impl DeltaUpdate {
     #[pyo3(signature = (text, compression=0))]
     fn parse(text: &str, compression: u64) -> PyResult<Self> {
         Self::decode(text.as_bytes(), compression)
+    }
+
+    /// JSON バイト列を展開し、変数置換してから delta 更新を読み込む。
+    ///
+    /// `compression` と `fragment` の扱いは [`Catalog::decode_with_variables`] と同じである
+    /// (draft-ietf-moq-msf-02 §5.4 (Variable Substitution) /
+    /// §5.5 (Catalog Compression))。完全カタログの文書を渡した場合は [`Catalog`] を
+    /// 使うよう促す `ValueError` になる。
+    #[staticmethod]
+    #[pyo3(signature = (data, fragment, compression=0))]
+    fn decode_with_variables(data: &[u8], fragment: &str, compression: u64) -> PyResult<Self> {
+        match MsfCatalogDocument::decode_with_variables(
+            data,
+            compression_from_value(compression)?,
+            fragment,
+        )
+        .map_err(codec_error)?
+        {
+            MsfCatalogDocument::Delta(delta) => Ok(Self { inner: delta }),
+            MsfCatalogDocument::Full(_) => Err(PyValueError::new_err(
+                "the document is a full catalog; read it with Catalog",
+            )),
+        }
     }
 
     /// delta 更新を JSON バイト列へ書き出す。
@@ -743,6 +794,19 @@ impl AuthInfo {
     #[new]
     fn new(scheme: String, value: Vec<u8>) -> Self {
         Self { scheme, value }
+    }
+
+    /// `cat` scheme の値を認可トークンのバイト列へデコードする。
+    ///
+    /// draft-ietf-moq-msf-02 §5.2.42 (Authorization Info) と §11.1.1 (Reserved fragment
+    /// parameters) の `cat` の値と同じ規則で Base64 / base64url をデコードする。
+    /// `value` が JSON 文字列でない場合、scheme が `cat` でない場合、Base64 として
+    /// デコードできない場合、デコード結果が空の場合、percent-encoding が不正な場合は
+    /// `None` を返す。認可トークンの実値はエラーやログに含めない。
+    fn cat_token_value<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
+        self.to_inner()
+            .cat_token_value()
+            .map(|token| PyBytes::new(py, &token))
     }
 
     fn __repr__(&self) -> String {

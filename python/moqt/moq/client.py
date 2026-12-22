@@ -773,6 +773,13 @@ class Client:
             group_id, object_id = end_location
             if isinstance(group_id, int) and isinstance(object_id, int):
                 fetch.end_location = (group_id, object_id)
+        # FETCH_OK より先に fetch データストリームが終端していた場合、状態機械では
+        # fetch が既に Terminated である。応答を確認できたここで反復を終える
+        # (draft-ietf-moq-transport-23 §3.2.4 (Fetch State Management))。
+        entry = runtime.session.fetch(request_id)
+        if entry is not None and entry.get("state") == "terminated":
+            self._fetches.pop(request_id, None)
+            fetch._finish()
         return fetch
 
     def _new_fetch(
@@ -906,6 +913,7 @@ class Client:
             on_close=self._on_close,
             on_object=self._on_object,
             on_fetch_end=self._on_fetch_end,
+            on_fetch_closed=self._on_fetch_closed,
             on_request_terminated=self._on_request_terminated,
             on_publish_done=self._on_publish_done,
             on_publish_state_notify=self._on_publish_state_notify,
@@ -936,6 +944,20 @@ class Client:
                 # (draft-ietf-moq-transport-23 §11.4.2.2 (Prior Object Fields))。
                 fetch.end_of_track = True
         return None
+
+    async def _on_fetch_closed(self, request_id: int) -> None:
+        """fetch データストリームの終端で終了した fetch の反復を終える。
+
+        fetch データストリームの終端は状態機械で fetch を Terminated にするが、
+        イベントを発行しない。ここで反復を終わらせないと `Fetch.objects()` が
+        終わらないまま残る
+        (draft-ietf-moq-transport-23 §3.2.4 (Fetch State Management))。
+        """
+        fetch = self._fetches.pop(request_id, None)
+        if fetch is not None:
+            fetch._finish()
+        if self._runtime is not None:
+            self._runtime.cleanup_terminated_requests()
 
     async def _on_object(self, stream_id: int | None, event: NativeEvent, payload: bytes) -> None:
         """受信したオブジェクトを subscription へ渡す。
@@ -995,16 +1017,30 @@ class Client:
         if request_id is None:
             return
         subscription = self._subscriptions.pop(request_id, None)
-        fetch = self._fetches.pop(request_id, None)
         if subscription is not None:
             self._subscriptions_by_alias.pop(subscription.track_alias, None)
             self._pending_objects.pop(subscription.track_alias, None)
             subscription._finish()
-        elif fetch is not None:
-            fetch._finish()
         else:
-            # 購読の登録より先に届いた終了通知である可能性があるため保持する
-            self._remember_pending_termination(request_id)
+            fetch = self._fetches.get(request_id)
+            if fetch is not None:
+                # bidi request stream の FIN は FETCH データストリームの終端まで FETCH の
+                # 状態を維持する (draft-ietf-moq-transport-23 §3.2.4 (Fetch State
+                # Management))。状態機械で fetch がまだ Established なら、この終了通知は
+                # request stream 側の終端だけを表すため、反復はデータストリームの終端で
+                # 終わらせる
+                entry = None if self._runtime is None else self._runtime.session.fetch(request_id)
+                if entry is not None and entry.get("state") == "established":
+                    return
+                self._fetches.pop(request_id, None)
+                fetch._finish()
+            else:
+                # 購読の登録より先に届いた終了通知である可能性があるため保持する。
+                # fetch は request id の確定時点で登録済みであるため、登録の無い fetch の
+                # 終了通知は既に終了させた fetch のものであり、保持しない
+                kind = (event.message or {}).get("request_kind")
+                if kind != "fetch":
+                    self._remember_pending_termination(request_id)
         if self._runtime is not None:
             self._runtime.cleanup_terminated_requests()
 

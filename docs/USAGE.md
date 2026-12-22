@@ -97,6 +97,8 @@ print(msf.MediaTimeline.decode(encoded, compression=msf.COMPRESSION_GZIP).entrie
 Track 識別子 (`namespace--track`) の相互変換 (`parse_name` / `serialize_name`)、
 メディアタイムラインとイベントタイムライン、JSON 文字列を経由しないカタログの組み立て、
 MSF_COMPRESSION による gzip 圧縮にも対応する。メディア PTS は i64 であり負値を扱える。
+`Catalog.decode_with_variables` と `DeltaUpdate.decode_with_variables` は、展開した JSON に
+fragment の変数置換を適用してから読み込む。
 詳細は [SKILL.md](../skills/moqt-py/SKILL.md) を参照。
 
 ### CMAF トラックのイベントと初期化データ
@@ -129,6 +131,9 @@ print(msf.Catalog.decode(catalog.encode()).tracks[0]["emsg"])
 コンテンツを保護する場合は、`DrmSystem` に認可サーバーの `authz_url` (`DrmUrl`) と
 DRM システムが要求する `robustness` (文字列) も指定できる。ClearKey では `system_id` に
 `msf.CMSF_CLEARKEY_SYSTEM_ID` を使う。`msf.CMSF_COMMON_SYSTEM_ID` は共通形式の PSSH box 用である。
+
+`Track.auth_info` の `cat` scheme の値は `AuthInfo.cat_token_value()` で認可トークンの
+バイト列へデコードできる。`cat` 以外の scheme や Base64 として不正な値では `None` になる。
 
 ## moqt.c4m
 
@@ -169,6 +174,7 @@ WebTransport (WT-H3 / WT-H2)、QUIC 直接接続、QMux 接続で MOQT セッシ
 
 `Client` は構築時に `moqt://` URI の authority、path、query を検証する。
 パーセントエンコードが不正、または authority に userinfo がある場合は `ValueError` になる。
+URL の長さが `moqt.moqt.MAX_MOQT_URL_LENGTH` (8,192 バイト) を超える場合も `ValueError` になる。
 fragment は解釈せず、接続先や SETUP には含めない。
 
 ```python
