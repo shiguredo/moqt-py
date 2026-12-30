@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from moqt import loc, moqt, msf
-from moqt.moq import Client, Fetch, MOQTObject, Publication, Subscription, Transport
+from moqt.moq import Client, Fetch, MOQTObject, NativeEvent, Publication, Subscription, Transport
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -155,6 +155,24 @@ async def _publish_and_subscribe(
 async def _take_object(source: Subscription | Fetch) -> MOQTObject:
     """購読または fetch から object を 1 件取り出す。"""
     return await asyncio.wait_for(anext(source.objects()), OBJECT_TIMEOUT)
+
+
+def _event_summary(event: NativeEvent) -> str:
+    """失敗時の診断用に、イベントの種別と主な識別子を 1 行にまとめる。"""
+    parts = [event.kind]
+    for name, value in (
+        ("request_id", event.request_id),
+        ("stream_id", event.stream_id),
+        ("track_alias", event.track_alias),
+        ("group_id", event.group_id),
+        ("object_id", event.object_id),
+        ("code", event.code),
+    ):
+        if value is not None:
+            parts.append(f"{name}={value}")
+    if event.reason:
+        parts.append(f"reason={event.reason}")
+    return " ".join(parts)
 
 
 async def _wait_until(
@@ -497,7 +515,12 @@ async def test_relay_fetches_a_group_range_and_cancels() -> None:
             publisher, subscriber, VIDEO_TRACK_NAME, VIDEO_TRACK_ALIAS, namespace
         )
         for group_id in range(3):
-            await publication.send_object(group_id, 0, f"group-{group_id}".encode())
+            # Group 1 の残りの Object ID が存在しないことを relay が判断できるよう、
+            # Group の終端を END_OF_GROUP bit で宣言する
+            # (draft-ietf-moq-transport-23 §11.3.1 (Subgroup Header))。
+            await publication.send_object(
+                group_id, 0, f"group-{group_id}".encode(), end_of_group=True
+            )
 
         subscribed = [await _take_object(subscription) for _ in range(3)]
         assert [item.payload for item in sorted(subscribed, key=lambda item: item.group_id)] == [
@@ -506,6 +529,14 @@ async def test_relay_fetches_a_group_range_and_cancels() -> None:
             b"group-2",
         ]
 
+        # fetch の待ち合わせが失敗したときの原因を切り分けられるよう、クライアントが
+        # 観測したイベントを記録する
+        fetch_events: list[str] = []
+
+        async def on_event(event: NativeEvent) -> None:
+            fetch_events.append(_event_summary(event))
+
+        subscriber.on_event(on_event)
         fetch = await subscriber.fetch(
             namespace,
             VIDEO_TRACK_NAME,
@@ -515,7 +546,19 @@ async def test_relay_fetches_a_group_range_and_cancels() -> None:
                 )
             },
         )
-        fetched = [await _take_object(fetch) for _ in range(2)]
+        fetched: list[MOQTObject] = []
+        for _ in range(2):
+            try:
+                fetched.append(await _take_object(fetch))
+            except TimeoutError as error:
+                # 再実行の対象は TimeoutError のまま維持し、診断情報をメッセージに載せる
+                raise TimeoutError(
+                    "fetch object did not arrive: "
+                    f"received={[(item.group_id, item.object_id) for item in fetched]} "
+                    f"established={subscriber.established} "
+                    f"fetches={subscriber.fetches()!r} "
+                    f"events={fetch_events[-30:]!r}"
+                ) from error
 
         await fetch.cancel()
         await _wait_until(lambda: fetch.request_id not in subscriber.fetches())
