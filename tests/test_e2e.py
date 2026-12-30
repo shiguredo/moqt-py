@@ -1870,6 +1870,72 @@ async def test_fetch_iterator_ends_when_the_fetch_stream_closes(moq_pair: MOQTPa
     assert [(item.group_id, item.object_id, item.payload) for item in items] == [(1, 0, b"fetched")]
 
 
+async def test_fetch_cleanup_waits_for_the_request_stream_to_close(
+    moq_pair: MOQTPair,
+) -> None:
+    """
+    fetch データストリームの終端で fetch が終端しても、bidi request stream が
+    閉じるまでは状態機械の fetch を回収しないことを確認する。
+
+    subscriber 側の fetch は bidi request stream の終端を確認する前に
+    `forget_fetch` すると、後から届く request stream の終端が unknown request id の
+    プロトコル違反になる。fetch データストリームを先に閉じ、クライアントが
+    fetch の反復を終えたあとに bidi request stream を閉じても、セッションが
+    維持されることを確認する
+    (draft-ietf-moq-transport-23 §3.2.4 (Fetch State Management) /
+    §6.4.2.2 (Graceful Request Stream Closure))。
+    """
+    request_stream_id: int | None = None
+    request_stream_closed = asyncio.Event()
+
+    async def on_server_event(_runtime: Runtime, event: NativeEvent) -> None:
+        # peer から届いた FETCH の request stream ID を記録する
+        nonlocal request_stream_id
+        if event.kind == "fetch" and event.stream_id is not None:
+            request_stream_id = event.stream_id
+
+    async def on_fetch(request: FetchRequest) -> None:
+        response = await request.respond(parameters={moqt.PARAM_LARGEST_OBJECT: (1, 0)})
+        await response.send_object(1, 0, b"fetched")
+        # fetch データストリームだけを先に閉じる
+        await response.close()
+        # クライアントが fetch を回収し終えてから bidi request stream を閉じる
+        await request_stream_closed.wait()
+        assert request_stream_id is not None
+        await moq_pair.session.runtime.send_stream_data(request_stream_id, b"", True)
+
+    moq_pair.server.on_event(on_server_event)
+    moq_pair.server.on_fetch(on_fetch)
+
+    # クライアントが観測したイベントを記録する
+    client_events: list[NativeEvent] = []
+
+    async def on_client_event(event: NativeEvent) -> None:
+        client_events.append(event)
+
+    moq_pair.client.on_event(on_client_event)
+
+    fetch = await moq_pair.client.fetch(NAMESPACE, TRACK_NAME)
+    received = await _take_fetch_objects(fetch, 1)
+    assert received[0].payload == b"fetched"
+    # fetch データストリームの終端で反復が終わるまで待つ。ここでクライアントは
+    # fetch のクリーンアップを実行済みである
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(anext(fetch.objects()), OBJECT_TIMEOUT)
+
+    # bidi request stream の終端をクライアントへ届ける
+    request_stream_closed.set()
+    await wait_until(
+        lambda: (
+            not moq_pair.client.established
+            or any(event.kind == "request_terminated" for event in client_events)
+        )
+    )
+    assert moq_pair.client.established is True
+    # request stream の終端を処理したあとに fetch が回収される
+    await wait_until(lambda: moq_pair.client.fetch_state(fetch.request_id) is None)
+
+
 def test_low_level_names_are_exported_from_the_package_root() -> None:
     """
     `moqt` の `__all__` に挙げた名前がすべて取り出せることを確認する。

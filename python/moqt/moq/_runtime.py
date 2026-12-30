@@ -662,12 +662,54 @@ class Runtime:
             if self._core.subscription_cleanup_ready(request_id) is True:
                 self._core.forget_subscription(request_id)
         for request_id in list(self._core.fetches()):
-            if self._core.fetch_cleanup_ready(request_id) is True:
-                self._core.forget_fetch(request_id)
+            if self._core.fetch_cleanup_ready(request_id) is not True:
+                continue
+            entry = self._core.fetch(request_id)
+            if entry is None:
+                continue
+            # publisher 側でデータストリームを終端済みの fetch は、bidi request stream
+            # が開いていても破棄できる。破棄後に届く bidi request stream の終端は
+            # 状態機械が `rejected_request_ids` で no-op として吸収する。それ以外の
+            # fetch を bidi request stream の終端前に破棄すると、後から届く
+            # request stream の終端が unknown request id のプロトコル違反になる
+            # (draft-ietf-moq-transport-23 §3.2.4 (Fetch State Management))。
+            # publisher 側 fetch の `Established` はデータストリーム終端済みの状態で
+            # あり、`fetch_cleanup_ready` が真になるのはその場合だけである。
+            publisher_finished = (
+                entry.get("my_role") == "publisher" and entry.get("state") == "established"
+            )
+            if not publisher_finished and self._request_stream_is_open(request_id):
+                continue
+            self._core.forget_fetch(request_id)
         for request_id in list(self._core.track_status_requests()):
             entry = self._core.track_status_request(request_id)
             if entry is not None and (entry["response"] != "pending" or entry["terminated"]):
                 self._core.forget_track_status(request_id)
+
+    def _request_stream_is_open(self, request_id: int) -> bool:
+        """指定 Request ID の bidi request stream がまだ開いているかを返す。
+
+        状態機械は request stream の終端通知を受けるまで request を保持する。
+        `_streams` はストリームの終端通知の先頭で除去してから状態機械へ通知する
+        ため、`_streams` に request の項目が残っているかで開いているかを判定する。
+        自側が開始した request は `_request_streams`、peer から届いた request は
+        `_incoming_request_streams` に対応があるが、peer の FIN 後も応答を送れるよう
+        `_incoming_request_streams` は残るため、対応する stream が `_streams` に
+        残っているかを併せて確認する。
+        """
+        for stream_id in (
+            self._request_streams.get(request_id),
+            self._incoming_request_streams.get(request_id),
+        ):
+            if stream_id is None:
+                continue
+            info = self._streams.get(stream_id)
+            if info is not None and info.kind == _STREAM_REQUEST:
+                return True
+        return any(
+            info.kind == _STREAM_REQUEST and info.request_id == request_id
+            for info in self._streams.values()
+        )
 
     # ─── 開始と終了 ─────────────────────────────────────────
 
